@@ -1,0 +1,61 @@
+import Foundation
+
+struct PeriodReview {
+    let days: [Date]
+    let logged: [Date: MealTotals]
+    let complete: [Date: MealTotals]
+    let weight: Double?
+    let weighIns: Int
+    let steps: Double?
+    let workouts: Int
+
+    var calories: Double? { mean(\.energy) }
+    var protein: Double? { mean(\.protein) }
+
+    private func mean(_ key: KeyPath<MealTotals, Double>) -> Double? {
+        guard !complete.isEmpty else { return nil }
+        return complete.values.reduce(0) { $0 + $1[keyPath: key] } / Double(complete.count)
+    }
+
+    init(week: HealthWeek, totals: [Date: MealTotals], marked: Set<String>,
+         snapshot: HealthSnapshot, local: [LocalWorkoutRecord]) {
+        let dates = week.days
+        days = dates
+        logged = totals.filter { dates.contains($0.key) }
+        complete = logged.filter { marked.contains(MealAdviceContext.localDate($0.key, timeZone: week.calendar.timeZone)) }
+        let average = snapshot.weightAverage(ending: week.today, daily: snapshot.dailyWeights)
+        weight = average?.value
+        weighIns = average?.days ?? 0
+        let samples = dates.compactMap { snapshot.steps[$0] }
+        steps = samples.isEmpty ? nil : samples.reduce(0, +) / Double(samples.count)
+        let events = week.workouts(local: local, health: snapshot.workouts)
+        workouts = events.count
+    }
+
+    // HealthKit aggregates are appended separately, only with the existing opt-in.
+    var nutritionSummary: String {
+        let coverage = "完整记录 \(complete.count)/7 天，部分记录 \(logged.count - complete.count) 天"
+        guard let calories, let protein else { return coverage + "，无完整日均值" }
+        return coverage + "，完整记录日平均 \(calories.rounded()) 千卡、蛋白质 \(protein.rounded()) 克"
+    }
+}
+
+struct JournalReport {
+    let current: PeriodReview
+    let prior: PeriodReview
+
+    init(week: HealthWeek, totals: [Date: MealTotals], marked: Set<String>,
+         snapshot: HealthSnapshot, local: [LocalWorkoutRecord]) {
+        current = PeriodReview(week: week, totals: totals, marked: marked, snapshot: snapshot, local: local)
+        let previous = HealthWeek(now: week.firstDay.addingTimeInterval(-0.001), calendar: week.calendar)
+        prior = PeriodReview(week: previous, totals: totals, marked: marked, snapshot: snapshot, local: local)
+    }
+
+    func reassessment(profile: PersonalGoals) -> GoalEstimate? {
+        guard min(current.complete.count, prior.complete.count) >= 5,
+              min(current.weighIns, prior.weighIns) >= 3, let mean = current.weight,
+              let age = Int(profile.age), let height = Double(profile.height) else { return nil }
+        return GoalEstimate.make(age: age, height: height, weight: mean, sex: profile.sex,
+                                 activity: profile.activity, goal: profile.direction)
+    }
+}

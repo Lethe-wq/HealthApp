@@ -1,0 +1,320 @@
+import AVFoundation
+import PhotosUI
+import SwiftData
+import SwiftUI
+
+private enum PhotoPurpose: String, Identifiable { case meal, label; var id: Self { self } }
+
+struct MealEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
+    @EnvironmentObject private var settings: AppSettings
+    @State private var instruction = ""
+    @State private var draft: MealDraft
+    private let initial: MealDraft
+    @State private var confirmDiscard = false
+    @State private var hasRecovery = false
+    @State private var editing: FoodPortion?
+    @State private var showLibrary = false
+    @State private var camera = false
+    @State private var purpose: PhotoPurpose = .meal
+    @State private var offeredCamera = false
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var picker = false
+    @State private var working = false
+    @State private var pendingTask: Task<Void, Never>?
+    @State private var message: String?
+    @State private var estimates: [FoodPortion] = []
+    @State private var recognitionResponse: AIResponse?
+    @State private var showEstimates = false
+    let didSave: (Date) -> Void
+
+    init(draft: MealDraft, didSave: @escaping (Date) -> Void) {
+        _draft = State(initialValue: draft)
+        initial = draft
+        self.didSave = didSave
+    }
+
+    var body: some View {
+        if draft.start == .library {
+            FoodPicker { items in
+                draft.addFoods(items)
+                draft.start = .manual
+            }
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("用餐时间", selection: $draft.date, displayedComponents: [.date, .hourAndMinute])
+                    Picker("餐别", selection: $draft.slot) {
+                        ForEach(MealSlot.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
+                if showsPhotoFirst { photoSection }
+                Section {
+                    ForEach(draft.portions) { item in
+                        Button { editing = item } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.name.isEmpty ? "待命名食物" : item.name).foregroundStyle(.primary)
+                                    Text("\(item.amount.mealNumber(3)) \(item.basis.unit) · \(item.source.rawValue)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if !item.uncertainty.isEmpty { Text(item.uncertainty).font(.caption).foregroundStyle(.secondary) }
+                                }
+                                Spacer()
+                                if item.canConfirm {
+                                    Text("\((item.total.energyKcal ?? 0).mealNumber()) 千卡").font(.footnote)
+                                } else { Text("待补全").font(.footnote).foregroundStyle(.orange) }
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }.swipeActions { Button("删除", role: .destructive) { draft.portions.removeAll { $0.id == item.id } } }
+                    }.onDelete { draft.portions.remove(atOffsets: $0) }
+                    Button { showLibrary = true } label: { Label("从常用食物添加", systemImage: "fork.knife.circle") }
+                    photoMenu("扫描包装营养标签", icon: "text.viewfinder", mode: .label)
+                    Button { editing = .blank() } label: { Label("手动添加食物", systemImage: "square.and.pencil") }
+                } header: { Text("餐中食物") } footer: { Text("点击食物可调整份量，左滑可删除。标签照片仅在本机识别。") }
+                if !showsPhotoFirst { photoSection }
+                Section {
+                    let totals = MealTotals(draft.portions)
+                    LabeledContent("已补全食物小计", value: "\(totals.energy.mealNumber()) 千卡")
+                    if draft.portions.contains(where: \.canConfirm) {
+                        Text("蛋白质 \(totals.protein.mealNumber(1)) 克 · 碳水 \(totals.carbs.mealNumber(1)) 克 · 脂肪 \(totals.fat.mealNumber(1)) 克")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if totals.hasRange { LabeledContent("按份量估算", value: "\(totals.low.mealNumber())–\(totals.high.mealNumber()) 千卡") }
+                    Button("确认并计入当日") { save(confirmed: true) }
+                        .disabled(!draft.canConfirm)
+                    Button(draft.original?.confirmed == true ? "改为草稿" : "保存草稿") { save(confirmed: false) }
+                        .disabled(!canSaveDraft)
+                } footer: { Text("草稿会将未应用的文字保存在本机备注中。确认后才会计入当日汇总。") }
+            }
+            .disabled(working)
+            .overlay {
+                if working {
+                    VStack(spacing: 12) {
+                        ProgressView("正在处理…")
+                        Button("取消处理") { pendingTask?.cancel() }
+                    }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .navigationTitle(draft.original == nil ? "记录一餐" : "编辑餐食").navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        if hasEdits { confirmDiscard = true }
+                        else { dismiss() }
+                    }.disabled(working)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认") { save(confirmed: true) }.disabled(working || !draft.canConfirm)
+                }
+            }
+            .interactiveDismissDisabled(working || hasEdits)
+            .confirmationDialog("这餐还有未保存的更改", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                if canSaveDraft && draft.original?.confirmed != true {
+                    Button("保存草稿") { save(confirmed: false) }
+                }
+                Button("放弃更改", role: .destructive) {
+                    do { try draft.discardRecovery(in: context); dismiss() }
+                    catch { message = "删除临时草稿失败，请重试。" }
+                }
+                Button("继续编辑", role: .cancel) {}
+            }
+            .sheet(item: $editing) { item in
+                let isManual = item.source == .manual && !draft.portions.contains { $0.id == item.id }
+                PortionEditor(food: item, purpose: isManual ? .manual : .meal) { saved in
+                    if let i = draft.portions.firstIndex(where: { $0.id == saved.id }) { draft.portions[i] = saved }
+                    else { draft.portions.append(saved) }
+                }
+            }
+            .sheet(isPresented: $showLibrary) {
+                FoodPicker { items in
+                    draft.addFoods(items)
+                    showLibrary = false
+                }
+            }
+            .sheet(isPresented: $showEstimates) { estimatesSheet }
+            .task {
+                guard draft.start == .photo || draft.start == .label, !offeredCamera else { return }
+                offeredCamera = true
+                purpose = draft.start == .label ? .label : .meal
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    await openCamera(mode: purpose)
+                } else { picker = true }
+            }
+            .photosPicker(isPresented: $picker, selection: $pickedPhoto, matching: .images)
+            .onChange(of: pickedPhoto) { _, item in
+                guard let item else { return }
+                run {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw MealRecognitionError.invalidImage }
+                    try await handle(data)
+                }
+                pickedPhoto = nil
+            }
+            .fullScreenCover(isPresented: $camera) {
+                MealCamera { image in
+                    camera = false
+                    guard let image else { return }
+                    run {
+                        guard let data = image.jpegData(compressionQuality: 0.92) else { throw MealRecognitionError.invalidImage }
+                        try await handle(data)
+                    }
+                }.ignoresSafeArea()
+            }
+            .alert("餐食记录", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("好") { message = nil }
+            } message: { Text(message ?? "") }
+        }
+    }
+
+    private var canSaveDraft: Bool {
+        draft.hasContent || !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var hasEdits: Bool { hasRecovery || draft.hasChanges(from: initial) || !instruction.isEmpty }
+    private var showsPhotoFirst: Bool { draft.start == .photo || draft.start == .text || draft.photo != nil }
+
+    private var photoSection: some View {
+        Section {
+            if let data = draft.photo, let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 200)
+                Button("移除餐照", role: .destructive) { draft.photo = nil; recognitionResponse = nil }
+            }
+            TextField(draft.start == .text && draft.portions.isEmpty ? "例如：一碗米饭、150 克鸡胸肉" : "补充菜名、用油、吃了多少，或纠正识别结果", text: $instruction, axis: .vertical)
+                .lineLimit(2...6)
+            Button { analyze() } label: {
+                Label(draft.portions.isEmpty ? (draft.photo == nil ? "用文字记餐" : "识别餐照") : "用 AI 修正这餐", systemImage: "sparkles")
+            }.disabled(draft.photo == nil && instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
+            photoMenu("添加餐照", icon: "camera", mode: .meal)
+            TextField("本机备注（不发送）", text: $draft.note, axis: .vertical)
+            if !draft.note.isEmpty && instruction.isEmpty {
+                Button("复制备注到 AI 输入框") { instruction = draft.note }
+            }
+        } header: { Text("AI 记餐") } footer: {
+            Text("例如“两碗米饭、150 克鸡胸肉”。已有食物可说“米饭只吃一半”。发送给智谱的内容包括文字、已选餐照和当前餐的食物名称及份量。")
+        }
+    }
+
+    private var estimatesSheet: some View {
+        NavigationStack {
+            List {
+                if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
+                Section("更新后的整餐") {
+                    ForEach(estimates) { item in
+                        let previous = draft.portions.first { $0.id == item.id }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(previous == nil ? "新增" : previous == item ? "保留" : "修改").font(.caption.bold()).foregroundStyle(.secondary)
+                            if let previous, previous != item {
+                                Text("\(previous.name) · \(previous.amount.mealNumber(2)) \(previous.basis.unit)").strikethrough().foregroundStyle(.secondary)
+                            }
+                            Text("\(item.name) · \(item.amount.mealNumber(2)) \(item.basis.unit)").font(.headline)
+                            if let energy = item.total.energyKcal {
+                                Text("\(energy.mealNumber()) 千卡 · \(item.source.rawValue)").font(.subheadline)
+                            }
+                            if let low = item.amountLow, let high = item.amountHigh {
+                                Text("约 \(low.mealNumber(1))–\(high.mealNumber(1)) \(item.basis.unit) · \(item.uncertainty)").font(.caption)
+                            }
+                        }
+                    }
+                    ForEach(draft.portions.filter { old in !estimates.contains { $0.id == old.id } }) { old in
+                        Text("将移除 · \(old.name)").foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    Button("应用到这餐") {
+                        draft.portions = estimates
+                        instruction = ""
+                        showEstimates = false
+                    }
+                } footer: { Text("请先核对修改内容。应用后仍可逐项调整，确认餐食后才计入汇总。") }
+            }.navigationTitle("核对 AI 结果").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showEstimates = false } } }
+        }
+    }
+
+    private func photoMenu(_ title: String, icon: String, mode: PhotoPurpose) -> some View {
+        Menu {
+            Button("拍照", systemImage: "camera") {
+                Task { await openCamera(mode: mode) }
+            }
+            Button("从照片图库选择", systemImage: "photo") { purpose = mode; picker = true }
+        } label: { Label(title, systemImage: icon) }
+    }
+
+    @MainActor private func openCamera(mode: PhotoPurpose) async {
+        purpose = mode
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            message = "此设备没有可用相机，请从照片图库选择。"
+            return
+        }
+        if await AVCaptureDevice.requestAccess(for: .video) { camera = true }
+        else { message = "相机访问已关闭。可从照片图库选择，或在系统设置中打开相机权限。" }
+    }
+
+    @MainActor private func handle(_ data: Data) async throws {
+        let image = try await MealRecognition.prepare(data)
+        try Task.checkCancellation()
+        if purpose == .meal { draft.photo = image; recognitionResponse = nil; return }
+        let text = try await FoodLabelReader.readLabel(image)
+        try Task.checkCancellation()
+        let parsed = LabelParser.parse(text)
+        var item = FoodPortion.blank(source: .label)
+        item.values = parsed
+        item.basis = parsed.basis ?? .per100g
+        item.amount = item.basis.denominator
+        item.basisVerified = false
+        item.labelText = text
+        editing = item
+    }
+
+    private func analyze() {
+        let photo = draft.photo
+        recognitionResponse = nil
+        run {
+            // Persist a new meal before the network round trip so the photo is recoverable.
+            if draft.original == nil && photo != nil {
+                try draft.persist(confirmed: false, in: context)
+                hasRecovery = true
+            }
+            let prompt = MealEstimate.prompt(correction: instruction, existing: draft.portions, hasPhoto: photo != nil)
+            let response = try await AIClient.complete(prompt: prompt, image: photo, model: settings.model)
+            try Task.checkCancellation()
+            recognitionResponse = response
+            estimates = try MealEstimate.revised(response.content, existing: draft.portions)
+            showEstimates = true
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        working = true
+        pendingTask = Task { @MainActor in
+            defer { working = false; pendingTask = nil }
+            do { try await operation() }
+            catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
+    }
+
+    private func save(confirmed: Bool) {
+        do {
+            var saving = draft
+            if !confirmed && !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                saving.note = [draft.note, instruction].filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+            let priorDay = draft.original?.date
+            let previouslyConfirmed = draft.original?.confirmed == true
+            try saving.persist(confirmed: confirmed, in: context)
+            if let priorDay, previouslyConfirmed { settings.mark(priorDay, complete: false) }
+            if confirmed { settings.mark(draft.date, complete: false) }
+            didSave(draft.date)
+            dismiss()
+        } catch {
+            message = "保存失败，请重试。\(error.localizedDescription)"
+        }
+    }
+}

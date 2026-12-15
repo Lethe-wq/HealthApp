@@ -1,0 +1,230 @@
+import Foundation
+import Combine
+import HealthKit
+
+@MainActor
+final class HealthStore: ObservableObject {
+    static let shareSummaryKey = "shareHealthSummary"
+    private static let selectionKey = "healthReadTypes"
+
+    @Published private(set) var selected: Set<HealthMetric>
+    @Published private(set) var snapshot = HealthSnapshot()
+    @Published private(set) var isLoading = false
+    @Published private(set) var isRequesting = false
+    @Published private(set) var message: String?
+
+    let available = HKHealthStore.isHealthDataAvailable()
+    private lazy var store = HKHealthStore()
+    private var generation = UUID()
+    private var isForeground = true
+
+    init() {
+        let stored = UserDefaults.standard.stringArray(forKey: Self.selectionKey) ?? []
+        selected = Set(stored.compactMap(HealthMetric.init(rawValue:)))
+    }
+
+    var aiSummary: String? {
+        guard isForeground, !isLoading else { return nil }
+        return snapshot.summary(selected: selected, share: UserDefaults.standard.bool(forKey: Self.shareSummaryKey))
+    }
+
+    func invalidate() {
+        isForeground = false
+        clearSnapshot()
+    }
+
+    private func clearSnapshot() {
+        generation = UUID()
+        snapshot = HealthSnapshot()
+        isLoading = false
+        message = nil
+    }
+
+    func requestAccess(_ choices: Set<HealthMetric>) async {
+        guard !isRequesting else { return }
+        clearSnapshot()
+        selected = choices
+        UserDefaults.standard.set(choices.map(\.rawValue), forKey: Self.selectionKey)
+        guard available, !choices.isEmpty else { return }
+        guard isForeground else { return }
+        isRequesting = true
+        var requestError: String?
+        do {
+            try await store.requestAuthorization(toShare: [], read: Set(choices.map(\.objectType)))
+        } catch {
+            requestError = Self.explanation(error, requesting: true)
+        }
+        isRequesting = false
+        if isForeground { await refresh(requestError: requestError) }
+    }
+
+    func refresh() async {
+        guard isForeground else { return }
+        await refresh(requestError: nil)
+    }
+
+    func becomeActive() async {
+        isForeground = true
+        await refresh()
+    }
+
+    private func refresh(requestError: String?) async {
+        clearSnapshot()
+        guard available, !selected.isEmpty, !isRequesting else { return }
+        let token = generation
+        isLoading = true
+        var next = HealthSnapshot()
+        var issue = requestError
+        for metric in HealthMetric.allCases where selected.contains(metric) {
+            guard generation == token else { return }
+            // Check each type separately so new choices don't hide working types.
+            let status = try? await store.statusForAuthorizationRequest(toShare: [], read: [metric.objectType])
+            guard generation == token else { return }
+            if status == .shouldRequest {
+                next.pending.insert(metric)
+                continue
+            }
+            do {
+                switch metric {
+                case .steps:
+                    next.steps = try await totals(.stepCount, unit: .count(), week: next.week)
+                case .energy:
+                    next.energy = try await totals(.activeEnergyBurned, unit: .kilocalorie(), week: next.week)
+                case .weight:
+                    next.weights = try await weights(week: next.week)
+                case .workouts:
+                    next.workouts = try await workouts(week: next.week)
+                case .bmi, .bodyFat, .leanMass, .waist, .height:
+                    next.bodyReadings[metric] = try await bodyReadings(metric, now: next.week.now)
+                }
+            } catch {
+                switch (error as? HKError)?.code {
+                case .errorNoData: break
+                case .errorAuthorizationNotDetermined: next.pending.insert(metric)
+                default:
+                    next.failed.insert(metric)
+                    issue = issue ?? Self.explanation(error, requesting: false)
+                }
+            }
+        }
+        guard generation == token else { return }
+        isLoading = false
+        if !Task.isCancelled {
+            snapshot = next
+            message = issue
+        }
+    }
+
+    private static func explanation(_ error: Error, requesting: Bool) -> String {
+        switch (error as? HKError)?.code {
+        case .errorUserCanceled: return "系统授权已取消，可以重新申请。"
+        case .errorDatabaseInaccessible: return "健康数据库暂时锁定，请解锁手机后刷新。"
+        case .errorHealthDataRestricted: return "这台设备限制了健康数据访问，请检查设备管理设置。"
+        case .errorHealthDataUnavailable: return "此设备的 Apple 健康服务不可用。"
+        default:
+            let action = requesting ? "无法完成系统授权" : "健康查询失败"
+            return "\(action)（错误码 \((error as NSError).code)）。请重试或在「健康」App 中检查权限。"
+        }
+    }
+
+    private func totals(_ identifier: HKQuantityTypeIdentifier, unit: HKUnit, week: HealthWeek) async throws -> [Date: Double] {
+        let type = HKQuantityType(identifier)
+        let start = week.calendar.date(byAdding: .day, value: -7, to: week.firstDay)!
+        let window = HKQuery.predicateForSamples(withStart: start, end: week.now, options: [])
+        let query = HKStatisticsCollectionQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: window),
+            options: .cumulativeSum, anchorDate: week.firstDay, intervalComponents: DateComponents(day: 1)
+        )
+        let collection = try await query.result(for: store)
+        var result: [Date: Double] = [:]
+        for offset in -13...0 {
+            guard let day = week.calendar.date(byAdding: .day, value: offset, to: week.today) else { continue }
+            if let value = collection.statistics(for: day)?.sumQuantity()?.doubleValue(for: unit),
+               value.isFinite, value >= 0 {
+                result[day] = value
+            }
+        }
+        return result
+    }
+
+    private func weights(week: HealthWeek) async throws -> [WeightReading] {
+        let start = week.calendar.date(byAdding: .day, value: -89, to: week.today)!
+        let window = HKQuery.predicateForSamples(withStart: start, end: week.now, options: .strictStartDate)
+        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: HKQuantityType(.bodyMass), predicate: window)],
+                                            sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)])
+        return try await query.result(for: store).compactMap { sample in
+            let kg = sample.quantity.doubleValue(for: .gramUnit(with: .kilo))
+            guard kg.isFinite, kg > 0 else { return nil }
+            return WeightReading(id: sample.uuid, date: sample.startDate, kilograms: kg)
+        }
+    }
+
+    private func bodyReadings(_ metric: HealthMetric, now: Date) async throws -> [BodyReading] {
+        guard let type = metric.objectType as? HKQuantityType else { return [] }
+        let unit: HKUnit
+        switch metric {
+        case .bmi: unit = .count()
+        case .bodyFat: unit = .percent()
+        case .leanMass: unit = .gramUnit(with: .kilo)
+        case .height, .waist: unit = .meterUnit(with: .centi)
+        default: return []
+        }
+        // Some measurements (notably height) are recorded very infrequently.
+        let window = HKQuery.predicateForSamples(withStart: nil, end: now, options: .strictEndDate)
+        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: window)],
+                                           sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)], limit: BodyHistory.limit)
+        return try await query.result(for: store).compactMap { sample in
+            BodyReading(id: sample.uuid, date: sample.startDate, metric: metric,
+                        rawValue: sample.quantity.doubleValue(for: unit))
+        }
+    }
+
+    private func workouts(week: HealthWeek) async throws -> [HealthWorkout] {
+        let start = week.calendar.date(byAdding: .day, value: -7, to: week.firstDay)!
+        let window = HKQuery.predicateForSamples(withStart: start, end: week.now, options: .strictStartDate)
+        let query = HKSampleQueryDescriptor(predicates: [.workout(window)],
+                                            sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)])
+        return try await query.result(for: store).compactMap { workout in
+            guard workout.duration.isFinite, workout.duration >= 0, workout.endDate <= week.now else { return nil }
+            return HealthWorkout(id: workout.uuid, start: workout.startDate, duration: workout.duration,
+                                 title: workout.workoutActivityType.displayTitle, source: workout.sourceRevision.source.name)
+        }
+    }
+}
+
+private extension HealthMetric {
+    var objectType: HKObjectType {
+        switch self {
+        case .steps: HKQuantityType(.stepCount)
+        case .energy: HKQuantityType(.activeEnergyBurned)
+        case .workouts: HKObjectType.workoutType()
+        case .weight: HKQuantityType(.bodyMass)
+        case .bmi: HKQuantityType(.bodyMassIndex)
+        case .bodyFat: HKQuantityType(.bodyFatPercentage)
+        case .leanMass: HKQuantityType(.leanBodyMass)
+        case .waist: HKQuantityType(.waistCircumference)
+        case .height: HKQuantityType(.height)
+        }
+    }
+}
+
+private extension HKWorkoutActivityType {
+    var displayTitle: String {
+        switch self {
+        case .traditionalStrengthTraining, .functionalStrengthTraining: "力量训练"
+        case .running: "跑步"
+        case .walking: "步行"
+        case .cycling: "骑行"
+        case .swimming: "游泳"
+        case .highIntensityIntervalTraining: "高强度间歇训练"
+        case .yoga: "瑜伽"
+        case .rowing: "划船"
+        case .hiking: "徒步"
+        case .elliptical: "椭圆机"
+        case .mixedCardio: "混合有氧"
+        case .coreTraining: "核心训练"
+        case .pilates: "普拉提"
+        default: "体能训练"
+        }
+    }
+}
