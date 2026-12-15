@@ -3,28 +3,23 @@ import SwiftUI
 import Charts
 
 struct ReportSection: View {
-    let week: HealthWeek
-    let sessions: [GymSession]
+    let window: TrendWindow
     @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var health: HealthStore
     @Query private var meals: [Meal]
     @State private var showingReport = false
 
-    init(week: HealthWeek, sessions: [GymSession]) {
-        self.week = week
-        self.sessions = sessions
+    init(window: TrendWindow) {
+        self.window = window
+        let week = window.week
         let start = week.calendar.date(byAdding: .day, value: -89, to: week.today)!
         let end = week.calendar.date(byAdding: .day, value: 1, to: week.today)!
         _meals = Query(filter: #Predicate<Meal> { $0.confirmed && $0.date >= start && $0.date < end })
     }
 
     var body: some View {
+        let week = window.week
         let days = MealTotals.byDay(meals, calendar: week.calendar)
-        let local = sessions.map {
-            LocalWorkoutRecord(id: $0.id, start: $0.startedAt, duration: $0.durationSeconds, title: $0.title, healthID: $0.healthKitUUID)
-        }
-        let report = JournalReport(week: week, totals: days, marked: settings.completeDays,
-                                   snapshot: health.snapshot, local: local)
+        let report = JournalReport(window: window, totals: days, marked: settings.completeDays)
         Section {
             Button { showingReport = true } label: {
                 VStack(alignment: .leading, spacing: 12) {
@@ -47,7 +42,7 @@ struct ReportSection: View {
                     }
                     if let goal = settings.profile.targetWeight {
                         Divider().overlay(.white.opacity(0.25))
-                        if let first = health.snapshot.dailyWeights.min(by: { $0.key < $1.key })?.value,
+                        if let first = window.snapshot.dailyWeights.min(by: { $0.key < $1.key })?.value,
                            let mean = report.current.weight, abs(first - goal) > 0.01 {
                             let fraction = max(0, min(1, (mean - first) / (goal - first)))
                             HStack {
@@ -72,7 +67,7 @@ struct ReportSection: View {
             }.buttonStyle(.plain).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .sheet(isPresented: $showingReport) { ReportDetail(report: report) }
         }
-        HistoryChart(week: week, totals: days, weights: health.snapshot.dailyWeights)
+        HistoryChart(week: week, totals: days, weights: window.snapshot.dailyWeights)
     }
 }
 

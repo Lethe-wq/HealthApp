@@ -43,6 +43,24 @@ struct HistorySeries {
     }
 }
 
+/// Both the list and the report use the same local cutoff. The snapshot's
+/// timestamp describes the HealthKit read and must not advance with the UI.
+struct TrendWindow {
+    let week: HealthWeek
+    let previousWeek: HealthWeek
+    let snapshot: HealthSnapshot
+    let workouts: [WeekWorkout]
+    let previousWorkoutCount: Int
+
+    init(snapshot: HealthSnapshot, local: [LocalWorkoutRecord], now: Date = .now, calendar: Calendar = .current) {
+        self.snapshot = snapshot
+        week = HealthWeek(now: now, calendar: calendar)
+        previousWeek = HealthWeek(now: week.firstDay.addingTimeInterval(-0.001), calendar: calendar)
+        workouts = week.workouts(local: local, health: snapshot.workouts)
+        previousWorkoutCount = previousWeek.workouts(local: local, health: snapshot.workouts).count
+    }
+}
+
 struct PeriodReview {
     let days: [Date]
     let logged: [Date: MealTotals]
@@ -61,7 +79,7 @@ struct PeriodReview {
     }
 
     init(week: HealthWeek, totals: [Date: MealTotals], marked: Set<String>,
-         snapshot: HealthSnapshot, local: [LocalWorkoutRecord]) {
+         snapshot: HealthSnapshot, workouts: Int) {
         let dates = week.days
         days = dates
         logged = totals.filter { dates.contains($0.key) }
@@ -71,8 +89,7 @@ struct PeriodReview {
         weighIns = average?.days ?? 0
         let samples = dates.compactMap { snapshot.steps[$0] }
         steps = samples.isEmpty ? nil : samples.reduce(0, +) / Double(samples.count)
-        let events = week.workouts(local: local, health: snapshot.workouts)
-        workouts = events.count
+        self.workouts = workouts
     }
 
     // HealthKit aggregates are appended separately, only with the existing opt-in.
@@ -87,11 +104,11 @@ struct JournalReport {
     let current: PeriodReview
     let prior: PeriodReview
 
-    init(week: HealthWeek, totals: [Date: MealTotals], marked: Set<String>,
-         snapshot: HealthSnapshot, local: [LocalWorkoutRecord]) {
-        current = PeriodReview(week: week, totals: totals, marked: marked, snapshot: snapshot, local: local)
-        let previous = HealthWeek(now: week.firstDay.addingTimeInterval(-0.001), calendar: week.calendar)
-        prior = PeriodReview(week: previous, totals: totals, marked: marked, snapshot: snapshot, local: local)
+    init(window: TrendWindow, totals: [Date: MealTotals], marked: Set<String>) {
+        current = PeriodReview(week: window.week, totals: totals, marked: marked,
+                               snapshot: window.snapshot, workouts: window.workouts.count)
+        prior = PeriodReview(week: window.previousWeek, totals: totals, marked: marked,
+                             snapshot: window.snapshot, workouts: window.previousWorkoutCount)
     }
 
     func reassessment(profile: PersonalGoals) -> GoalEstimate? {

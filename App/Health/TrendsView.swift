@@ -22,18 +22,15 @@ struct TrendsView: View {
         HealthMetric.allCases.filter(metrics.contains).map(\.name).joined(separator: "、")
     }
 
-    private var weekWorkouts: [WeekWorkout] {
+    var body: some View {
         let local = sessions.map {
             LocalWorkoutRecord(id: $0.id, start: $0.startedAt, duration: $0.durationSeconds,
                                title: $0.title, healthID: $0.healthKitUUID)
         }
-        return HealthWeek().workouts(local: local, health: health.snapshot.workouts)
-    }
-
-    var body: some View {
+        let window = TrendWindow(snapshot: health.snapshot, local: local)
         NavigationStack {
             List {
-                ReportSection(week: health.snapshot.week, sessions: sessions)
+                ReportSection(window: window)
                 if !health.available {
                     Section { Label("此设备无法读取 Apple 健康数据。", systemImage: "heart.slash") }
                 } else if health.selected.isEmpty {
@@ -68,7 +65,7 @@ struct TrendsView: View {
                     weightSection
                 }
                 if !queryable.isDisjoint(with: [.steps, .energy]) { activitySection }
-                workoutSection
+                workoutSection(window.workouts)
                 if !health.selected.isEmpty {
                     Section {
                         Button("管理健康数据访问") { showAccess = true }
@@ -181,8 +178,7 @@ struct TrendsView: View {
         }
     }
 
-    private var workoutSection: some View {
-        let events = weekWorkouts
+    private func workoutSection(_ events: [WeekWorkout]) -> some View {
         let occupied = Set(sessions.compactMap(\.healthKitUUID))
         let canLink = health.snapshot.workouts.contains { $0.start >= health.snapshot.week.firstDay && !occupied.contains($0.id) }
         let minutes = events.map(\.duration).filter { $0.isFinite && $0 >= 0 }.reduce(0, +) / 60

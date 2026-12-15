@@ -2,6 +2,25 @@ import Foundation
 import SwiftData
 import SwiftUI
 
+func checkWorkoutCutoff() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    let start = calendar.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 10))!
+    let snapshot = HealthSnapshot(week: HealthWeek(now: start, calendar: calendar))
+    let now = start.addingTimeInterval(1200)
+    func session(_ date: Date) -> LocalWorkoutRecord {
+        LocalWorkoutRecord(id: UUID(), start: date, duration: 600, title: "训练", healthID: nil)
+    }
+    let local = [session(start.addingTimeInterval(300)), session(now.addingTimeInterval(60)),
+                 session(snapshot.week.firstDay.addingTimeInterval(-60))]
+    let window = TrendWindow(snapshot: snapshot, local: local, now: now, calendar: calendar)
+    let report = JournalReport(window: window, totals: [:], marked: [])
+    precondition(window.workouts.count == 1 && window.workouts.first?.local?.id == local[0].id)
+    precondition(window.snapshot.week.now == start)
+    precondition(report.current.workouts == 1, "Local workout after the last HealthKit read was omitted")
+    precondition(report.prior.workouts == 1)
+}
+
 @MainActor func checkChartSelection() {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(identifier: "America/New_York")!
@@ -115,11 +134,12 @@ import SwiftUI
         }
     }
     precondition(reads == 90)
-    let report = JournalReport(week: week, totals: totals, marked: marks, snapshot: snapshot, local: [])
+    let window = TrendWindow(snapshot: snapshot, local: [], now: now)
+    let report = JournalReport(window: window, totals: totals, marked: marks)
     precondition(report.current.complete.count == 5 && report.prior.logged.count == 7)
     precondition(report.current.calories == 208 && report.current.weight == 70 && report.prior.weight == 71)
     precondition(report.reassessment(profile: profile) != nil && !report.current.nutritionSummary.contains("体重"))
-    let sparse = JournalReport(week: week, totals: totals, marked: [], snapshot: snapshot, local: [])
+    let sparse = JournalReport(window: window, totals: totals, marked: [])
     precondition(sparse.current.calories == nil && sparse.reassessment(profile: profile) == nil)
     try settings.save(profile)
     precondition(AppSettings(defaults: prefs).profile.macroTargets == profile.customMacros)
@@ -167,6 +187,7 @@ import SwiftUI
 }
 
 try await MainActor.run {
+    checkWorkoutCutoff()
     try checkGuidance()
     checkChartSelection()
     try checkJournal()
