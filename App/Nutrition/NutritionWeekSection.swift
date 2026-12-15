@@ -6,6 +6,7 @@ struct ReportSection: View {
     let window: TrendWindow
     @EnvironmentObject private var settings: AppSettings
     @Query private var meals: [Meal]
+    @Query private var marks: [CompleteDay]
     @State private var showingReport = false
 
     init(window: TrendWindow) {
@@ -19,7 +20,8 @@ struct ReportSection: View {
     var body: some View {
         let week = window.week
         let days = MealTotals.byDay(meals, calendar: week.calendar)
-        let report = JournalReport(window: window, totals: days, marked: settings.completeDays)
+        let marked = Set(marks.map(\.key))
+        let report = JournalReport(window: window, totals: days, marked: marked)
         Section {
             Button { showingReport = true } label: {
                 VStack(alignment: .leading, spacing: 12) {
@@ -67,7 +69,7 @@ struct ReportSection: View {
             }.buttonStyle(.plain).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .sheet(isPresented: $showingReport) { ReportDetail(report: report) }
         }
-        HistoryChart(week: week, totals: days, weights: window.snapshot.dailyWeights)
+        HistoryChart(week: week, totals: days, weights: window.snapshot.dailyWeights, marked: marked)
     }
 }
 
@@ -76,6 +78,7 @@ private struct HistoryChart: View {
     let week: HealthWeek
     let totals: [Date: MealTotals]
     let weights: [Date: Double]
+    let marked: Set<String>
     @EnvironmentObject private var settings: AppSettings
     @State private var metric: Metric = .calories
     @State private var period = 7
@@ -91,7 +94,7 @@ private struct HistoryChart: View {
         }
     }
     var body: some View {
-        let series = HistorySeries(week: week, period: period, marked: settings.completeDays,
+        let series = HistorySeries(week: week, period: period, marked: marked,
                                    isWeight: metric == .weight, value: value)
         Section {
             Picker("时间范围", selection: $period) {
@@ -176,6 +179,7 @@ private struct HistoryReadout: View {
 
 private struct ReportDetail: View {
     let report: JournalReport
+    @Environment(\.modelContext) private var context
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
     @Environment(\.dismiss) private var dismiss
@@ -215,8 +219,8 @@ private struct ReportDetail: View {
                     ForEach((prior.days + current.days).reversed(), id: \.self) { date in
                         let period = current.days.contains(date) ? current : prior
                         if let total = period.logged[date] {
-                            Toggle(isOn: Binding(get: { settings.completeDays.contains(MealAdviceContext.localDate(date)) },
-                                                 set: { settings.mark(date, complete: $0) })) {
+                            Toggle(isOn: Binding(get: { period.complete[date] != nil },
+                                                 set: { mark(date, complete: $0) })) {
                                 Text("\(date.formatted(.dateTime.month().day())) · \(total.energy.mealNumber()) 千卡")
                             }
                         }
@@ -266,6 +270,11 @@ private struct ReportDetail: View {
                 .onChange(of: input) { _, _ in clear() }
                 .onDisappear { clear() }
         }
+    }
+
+    private func mark(_ date: Date, complete: Bool) {
+        do { try MealService(context: context, settings: settings).mark(date, complete: complete) }
+        catch { problem = "完整日标记未保存。\(error.localizedDescription)" }
     }
 
     private func row(_ name: String, _ now: Double?, _ before: Double?, places: Int = 0) -> some View {

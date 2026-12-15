@@ -48,7 +48,12 @@ struct WorkoutView: View {
                         planRow(.starter, edit: { sheet = .editStarter })
                     } else {
                         ForEach(plans) { plan in
-                            planRow(plan.program, edit: { sheet = .edit(plan) })
+                            let program = plan.program
+                            if program.days.isEmpty {
+                                Label("无法读取「\(plan.title)」，已保留原计划。", systemImage: "exclamationmark.triangle")
+                            } else {
+                                planRow(program, edit: { sheet = .edit(plan) })
+                            }
                         }
                     }
                     Button { sheet = .newPlan } label: { Label("手动创建计划", systemImage: "plus") }
@@ -84,7 +89,12 @@ struct WorkoutView: View {
             }
             .navigationDestination(item: $selectedSession) { id in
                 if let session = sessions.first(where: { $0.id == id }) {
-                    GymSessionView(session: session, history: finished)
+                    if session.blocks.isEmpty {
+                        ContentUnavailableView("无法读取训练动作", systemImage: "exclamationmark.triangle",
+                                               description: Text("已保留原记录，请检查应用版本。"))
+                    } else {
+                        GymSessionView(session: session, history: finished)
+                    }
                 }
             }
             .onAppear {

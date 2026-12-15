@@ -120,6 +120,7 @@ struct BackupView: View {
 }
 
 private struct PhotoStorage: View {
+    @EnvironmentObject private var settings: AppSettings
     @Query(sort: \Meal.date, order: .reverse) private var meals: [Meal]
     @Environment(\.modelContext) private var context
     @State private var removing: Meal?
@@ -144,8 +145,8 @@ private struct PhotoStorage: View {
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), titleVisibility: .visible, presenting: removing) { meal in
             Button("移除照片", role: .destructive) {
-                meal.photo = nil
-                do { try context.save() } catch { context.rollback(); failed = true }
+                do { try MealService(context: context, settings: settings).removePhoto(from: meal) }
+                catch { failed = true }
             }
         }
         .alert("照片未能移除", isPresented: $failed) { Button("好") {} }

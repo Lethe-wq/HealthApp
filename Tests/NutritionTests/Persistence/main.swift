@@ -2,28 +2,32 @@ import Foundation
 import SwiftData
 
 @MainActor func testMealJournal() throws {
-    let schema = Schema([Meal.self])
+    let schema = Schema([Meal.self, CompleteDay.self])
     let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     let context = ModelContext(container)
+    let suite = "MealTests-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let service = MealService(context: context, settings: AppSettings(defaults: defaults))
     let today = Date()
     let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
     func fetch() throws -> [Meal] { try context.fetch(FetchDescriptor<Meal>()) }
     var draft = MealDraft(day: today)
     draft.slot = .lunch
     draft.portions = [FoodLibrary.foods[0].portion(amount: 150)]
-    try draft.persist(confirmed: false, in: context)
-    try draft.persist(confirmed: false, in: context)
+    try service.save(draft, confirmed: false)
+    try service.save(draft, confirmed: false)
     var meals = try fetch()
     precondition(meals.count == 1 && MealTotals.on(today, meals: meals).energy == 0)
     var edit = MealDraft(meal: meals[0])
     edit.note = "米饭吃了一半"
     edit.portions[0].setAmount(75)
-    try edit.persist(confirmed: true, in: context)
+    try service.save(edit, confirmed: true)
     meals = try fetch()
     precondition(meals.count == 1 && MealTotals.on(today, meals: meals).energy == 97.5)
     var duplicate = MealDraft(meal: meals[0], copyTo: yesterday)
     duplicate.portions[0].setAmount(200)
-    try duplicate.persist(confirmed: true, in: context)
+    try service.save(duplicate, confirmed: true)
     meals = try fetch()
     precondition(meals.count == 2 && MealTotals.on(today, meals: meals).energy == 97.5)
     precondition(MealTotals.on(yesterday, meals: meals).energy == 260)
@@ -32,11 +36,10 @@ import SwiftData
     var invalid = MealDraft(meal: original)
     invalid.portions[0].values.fat = nil
     do {
-        try invalid.persist(confirmed: true, in: context)
+        try service.save(invalid, confirmed: true)
         preconditionFailure("Incomplete record was confirmed")
     } catch MealSaveError.incomplete {}
-    context.delete(original)
-    try context.save()
+    try service.delete(original)
     meals = try fetch()
     precondition(meals.count == 1 && MealTotals.on(today, meals: meals).energy == 0)
     print("Meal persistence, confirmation, copy, history, edit and deletion checks passed")
@@ -134,8 +137,9 @@ try await MainActor.run { try testMealJournal() }
     let oldJSON = #"[{"id":"9348F170-FEC6-4100-8E31-EAE299394062","name":"大米","amount":150,"basis":"每 100 克","values":{"energyKcal":130,"protein":2.69,"carbs":28.2,"fat":0.28},"source":"USDA 食材库","sourceID":168878,"uncertainty":"","basisVerified":true}]"#
     let legacy = try JSONDecoder().decode([FoodPortion].self, from: Data(oldJSON.utf8))
     precondition(legacy[0].catalogID == nil && legacy[0].total.energyKcal == 195)
-    let container = try ModelContainer(for: Meal.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    let container = try ModelContainer(for: Meal.self, CompleteDay.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     let context = ModelContext(container)
+    let service = MealService(context: context, settings: AppSettings(defaults: defaults))
     let start = Calendar.current.startOfDay(for: .now)
     let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: start)!
     var draft = MealDraft(day: start, start: .library)
@@ -148,11 +152,11 @@ try await MainActor.run { try testMealJournal() }
     draft.addFoods([burger.portion()])
     precondition(draft.portions.count == 2 && draft.portions[0].amount == 3)
     draft.portions[1].setAmount(0.5)
-    try draft.persist(confirmed: true, in: context)
+    try service.save(draft, confirmed: true)
     var future = MealDraft(day: tomorrow)
     future.date = tomorrow
     future.portions = [zinger.portion()]
-    try future.persist(confirmed: true, in: context)
+    try service.save(future, confirmed: true)
     let log = MealLog(try context.fetch(Meal.records(from: start, until: tomorrow)))
     precondition(log.confirmed.count == 1 && log.missing == ["早餐", "晚餐"])
     precondition(abs(log.totals.energy - (1546 * 3 / 4.184 + 171)) < 0.0001)
@@ -160,13 +164,13 @@ try await MainActor.run { try testMealJournal() }
     precondition(log.entries[0].portions[1].catalogID == wrap.id)
     var otherMeal = MealDraft(day: start)
     otherMeal.portions = [wrap.portion()]
-    try otherMeal.persist(confirmed: true, in: context)
+    try service.save(otherMeal, confirmed: true)
     var zero = MealDraft(day: Calendar.current.date(byAdding: .day, value: -2, to: start)!)
     zero.portions = [match("零度").portion()]
-    try zero.persist(confirmed: true, in: context)
+    try service.save(zero, confirmed: true)
     var pending = MealDraft(day: Calendar.current.date(byAdding: .day, value: -1, to: start)!)
     pending.portions = order
-    try pending.persist(confirmed: false, in: context)
+    try service.save(pending, confirmed: false)
     let week = try context.fetch(Meal.records(from: Calendar.current.date(byAdding: .day, value: -6, to: start)!,
                                               until: tomorrow))
     let days = MealTotals.byDay(week)
@@ -177,7 +181,7 @@ try await MainActor.run { try testMealJournal() }
     damaged.encodedPortions = Data("broken".utf8)
     precondition(MealLog([damaged]).confirmed.isEmpty)
     do {
-        try MealDraft(meal: damaged).persist(confirmed: false, in: context)
+        try service.save(MealDraft(meal: damaged), confirmed: false)
         preconditionFailure("Unreadable meal overwritten")
     } catch MealSaveError.unreadable {}
     print("\(all.count) catalog entries, aliases, servings, bookmarks, old records and day boundaries passed")

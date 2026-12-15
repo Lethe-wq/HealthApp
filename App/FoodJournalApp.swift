@@ -9,31 +9,52 @@ struct FoodJournalApp: App {
     @Environment(\.scenePhase) private var phase
     @AppStorage("didOfferSetup") private var didOfferSetup = false
     @State private var showSetup = false
+    @State private var container: ModelContainer?
+    @State private var openFailed = false
+
     var body: some Scene {
         WindowGroup {
-            TabView {
-                TodayView().tabItem { Label("今天", systemImage: "fork.knife") }
-                WorkoutView().tabItem { Label("训练", systemImage: "dumbbell") }
-                TrendsView().tabItem { Label("趋势", systemImage: "chart.xyaxis.line") }
-            }
-            .tint(Color(red: 0.12, green: 0.43, blue: 0.32))
-            .environmentObject(settings)
-            .environmentObject(health)
-            .environment(favorites)
-            .task {
-                if !didOfferSetup { didOfferSetup = true; showSetup = true }
-            }
-            .task(id: phase) {
-                if phase == .active { await health.becomeActive() }
-                else { health.invalidate() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-                if phase == .active { Task { await health.refresh() } }
-            }
-            .sheet(isPresented: $showSetup) {
-                AppSettingsView().environmentObject(settings).environment(favorites)
+            if let container {
+                journal.modelContainer(container)
+            } else if openFailed {
+                ContentUnavailableView {
+                    Label("日记暂时无法打开", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    Text("未能打开或升级本机数据库。请检查可用空间并重新尝试。请勿卸载应用，以免丢失本机记录。")
+                } actions: {
+                    Button("重试") { openFailed = false }
+                }
+            } else {
+                ProgressView("正在打开日记…").task {
+                    do { container = try JournalStore.open() }
+                    catch { openFailed = true }
+                }
             }
         }
-        .modelContainer(for: [Meal.self, GymPlan.self, GymSession.self])
+    }
+
+    private var journal: some View {
+        TabView {
+            TodayView().tabItem { Label("今天", systemImage: "fork.knife") }
+            WorkoutView().tabItem { Label("训练", systemImage: "dumbbell") }
+            TrendsView().tabItem { Label("趋势", systemImage: "chart.xyaxis.line") }
+        }
+        .tint(Color(red: 0.12, green: 0.43, blue: 0.32))
+        .environmentObject(settings)
+        .environmentObject(health)
+        .environment(favorites)
+        .task {
+            if !didOfferSetup { didOfferSetup = true; showSetup = true }
+        }
+        .task(id: phase) {
+            if phase == .active { await health.becomeActive() }
+            else { health.invalidate() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if phase == .active { Task { await health.refresh() } }
+        }
+        .sheet(isPresented: $showSetup) {
+            AppSettingsView().environmentObject(settings).environment(favorites)
+        }
     }
 }

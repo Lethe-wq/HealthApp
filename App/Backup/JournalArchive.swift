@@ -14,15 +14,6 @@ enum ArchiveIssue: LocalizedError {
 }
 
 struct JournalArchive: Codable {
-    struct Entry: Codable {
-        var id: UUID
-        var date: Date
-        var slot: MealSlot
-        var confirmed: Bool
-        var note: String
-        var portions: [FoodPortion]
-        var photo: Data?
-    }
     struct Plan: Codable {
         let id: UUID
         let created: Date
@@ -48,7 +39,7 @@ struct JournalArchive: Codable {
     let model: String
     let bookmarks: FavoriteFoods.Saved
     let completeDays: Set<String>
-    var meals: [Entry]
+    var meals: [ArchivedMeal]
     let plans: [Plan]
     let sessions: [Session]
 
@@ -56,7 +47,7 @@ struct JournalArchive: Codable {
         profile = settings.profile
         model = settings.model
         bookmarks = favorites.saved
-        completeDays = settings.completeDays
+        completeDays = try Set(context.fetch(FetchDescriptor<CompleteDay>()).map(\.key))
         let records = try context.fetch(FetchDescriptor<Meal>(sortBy: [SortDescriptor(\.date)]))
         var budget = Self.byteLimit * 3 / 4
         meals = try records.map { meal in
@@ -64,8 +55,8 @@ struct JournalArchive: Codable {
             let image = photos ? meal.photo : nil
             budget -= image?.count ?? 0
             guard budget >= 0 else { throw ArchiveIssue.oversized }
-            return Entry(id: meal.id, date: meal.date, slot: meal.slot, confirmed: meal.confirmed,
-                         note: meal.note, portions: portions, photo: image)
+            return ArchivedMeal(id: meal.id, date: meal.date, slot: meal.slot, confirmed: meal.confirmed,
+                                note: meal.note, portions: portions, photo: image)
         }
         plans = try context.fetch(FetchDescriptor<GymPlan>()).map {
             guard !$0.program.days.isEmpty else { throw ArchiveIssue.unreadable }
@@ -137,56 +128,42 @@ struct JournalArchive: Codable {
         }
     }
 
-    @MainActor func restore(into context: ModelContext, settings: AppSettings, favorites: FavoriteFoods,
+    @MainActor func restore(into destination: ModelContext, settings: AppSettings, favorites: FavoriteFoods,
                             restoreProfile: Bool) throws -> Int {
         try validate()
-        // Commit any unrelated edits first. All inserts below use one save.
-        if context.hasChanges { try context.save() }
-        let current = try context.fetch(FetchDescriptor<Meal>())
-        let existing = Set(current.map(\.id))
+        // A failed import must not leave partially merged rows in the UI context.
+        if destination.hasChanges { try destination.save() }
+        let context = ModelContext(destination.container)
         let planIDs = Set(try context.fetch(FetchDescriptor<GymPlan>()).map(\.id))
         let previous = try context.fetch(FetchDescriptor<GymSession>())
         let sessionIDs = Set(previous.map(\.id))
         let active = previous.contains { $0.endedAt == nil }
         var links = Set(previous.compactMap(\.healthKitUUID))
-        let occupied = Set(current.filter(\.confirmed).map { MealAdviceContext.localDate($0.date) })
-        var restoredDays: [String: Date] = [:]
-        var count = 0
-        do {
-            for entry in meals where !existing.contains(entry.id) {
-                let bytes = try JSONEncoder().encode(entry.portions)
-                context.insert(Meal(id: entry.id, date: entry.date, slot: entry.slot, confirmed: entry.confirmed,
-                                    note: entry.note, portions: bytes, photo: entry.photo))
-                if entry.confirmed { restoredDays[MealAdviceContext.localDate(entry.date)] = entry.date }
-                count += 1
-            }
-            for entry in plans where !planIDs.contains(entry.id) {
-                let plan = GymPlan(entry.program)
-                plan.id = entry.id
-                plan.createdAt = entry.created
-                context.insert(plan)
-                count += 1
-            }
-            for e in sessions where !sessionIDs.contains(e.id) && !(active && e.end == nil) {
-                let session = GymSession(title: e.title, day: GymDay(name: e.title, moves: []), now: e.start)
-                session.id = e.id
-                session.blocks = e.blocks
-                session.endedAt = e.end
-                session.durationSeconds = e.seconds
-                session.pausedAt = e.pause
-                session.pausedSeconds = e.pauseSeconds
-                session.pausedRest = e.remaining
-                session.restUntil = e.rest
-                if let link = e.link, links.insert(link).inserted { session.healthKitUUID = link }
-                context.insert(session)
-                count += 1
-            }
-            try context.save()
-        } catch { context.rollback(); throw error }
-
-        for (key, day) in restoredDays {
-            settings.mark(day, complete: !occupied.contains(key) && completeDays.contains(key))
+        var count = try MealService.stageImport(meals, completeDays: completeDays, in: context)
+        for entry in plans where !planIDs.contains(entry.id) {
+            let plan = GymPlan(entry.program)
+            plan.id = entry.id
+            plan.createdAt = entry.created
+            context.insert(plan)
+            count += 1
         }
+        for e in sessions where !sessionIDs.contains(e.id) && !(active && e.end == nil) {
+            let session = GymSession(title: e.title, day: GymDay(name: e.title, moves: []), now: e.start)
+            session.id = e.id
+            session.blocks = e.blocks
+            session.endedAt = e.end
+            session.durationSeconds = e.seconds
+            session.pausedAt = e.pause
+            session.pausedSeconds = e.pauseSeconds
+            session.pausedRest = e.remaining
+            session.restUntil = e.rest
+            if let link = e.link, links.insert(link).inserted { session.healthKitUUID = link }
+            context.insert(session)
+            count += 1
+        }
+        try context.save()
+        destination.processPendingChanges()
+
         favorites.merge(bookmarks)
         if restoreProfile {
             try settings.save(profile)

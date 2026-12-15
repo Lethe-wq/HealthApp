@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-// Build as a standalone executable alongside GymCore.swift + GymModels.swift.
+// Build with Tools/test.sh alongside StoredList, GymCore and GymModels.
 func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
     precondition(condition(), message)
 }

@@ -137,7 +137,7 @@ struct MealEditor: View {
                     Button("保存草稿") { save(confirmed: false) }
                 }
                 Button("放弃更改", role: .destructive) {
-                    do { try draft.discardRecovery(in: context); dismiss() }
+                    do { try meals.discardRecovery(draft); dismiss() }
                     catch { message = "删除临时草稿失败，请重试。" }
                 }
                 Button("继续编辑", role: .cancel) {}
@@ -188,6 +188,8 @@ struct MealEditor: View {
             } message: { Text(message ?? "") }
         }
     }
+
+    private var meals: MealService { MealService(context: context, settings: settings) }
 
     private var canSaveDraft: Bool {
         draft.hasContent || !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -334,7 +336,7 @@ struct MealEditor: View {
         run {
             // Persist a new meal before the network round trip so the photo is recoverable.
             if draft.original == nil && photo != nil {
-                try draft.persist(confirmed: false, in: context)
+                try meals.save(draft, confirmed: false)
                 hasRecovery = true
             }
             let prompt = MealEstimate.prompt(correction: instruction, existing: draft.portions, hasPhoto: photo != nil)
@@ -362,12 +364,7 @@ struct MealEditor: View {
             if !confirmed && !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 saving.note = [draft.note, instruction].filter { !$0.isEmpty }.joined(separator: "\n")
             }
-            let priorDay = draft.original?.date
-            let previouslyConfirmed = draft.original?.confirmed == true
-            try saving.persist(confirmed: confirmed, in: context)
-            if confirmed && rememberChanges { settings.remember(corrections) }
-            if let priorDay, previouslyConfirmed { settings.mark(priorDay, complete: false) }
-            if confirmed { settings.mark(draft.date, complete: false) }
+            try meals.save(saving, confirmed: confirmed, corrections: rememberChanges ? corrections : [])
             didSave(draft.date)
             dismiss()
         } catch {

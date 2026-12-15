@@ -36,7 +36,9 @@ enum MealSlot: String, CaseIterable, Codable {
     }
 
     var slot: MealSlot { MealSlot(rawValue: slotRaw) ?? .snack }
-    var decodedPortions: [FoodPortion]? { try? JSONDecoder().decode([FoodPortion].self, from: encodedPortions) }
+    var decodedPortions: [FoodPortion]? {
+        try? JSONDecoder().decode(StoredList<FoodPortion>.self, from: encodedPortions).items
+    }
     var portions: [FoodPortion] { decodedPortions ?? [] }
 
     static func records(from start: Date, until end: Date) -> FetchDescriptor<Meal> {
@@ -78,15 +80,6 @@ struct MealDraft: Identifiable {
         photo = meal.photo
     }
 
-    @MainActor func discardRecovery(in context: ModelContext) throws {
-        guard original == nil else { return }
-        let key = id
-        guard let saved = try context.fetch(FetchDescriptor<Meal>(predicate: #Predicate { $0.id == key })).first,
-              !saved.confirmed else { return }
-        context.delete(saved)
-        do { try context.save() } catch { context.rollback(); throw error }
-    }
-
     var canConfirm: Bool { !portions.isEmpty && portions.allSatisfy(\.canConfirm) }
     var hasContent: Bool { !portions.isEmpty || photo != nil || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -108,37 +101,14 @@ struct MealDraft: Identifiable {
             }
         }
     }
-
-    @MainActor
-    func persist(confirmed: Bool, in context: ModelContext) throws {
-        if confirmed && !canConfirm { throw MealSaveError.incomplete }
-        if let original, original.decodedPortions == nil { throw MealSaveError.unreadable }
-        let bytes = try JSONEncoder().encode(portions)
-        let draftID = id
-        var lookup = FetchDescriptor<Meal>(predicate: #Predicate { $0.id == draftID })
-        lookup.fetchLimit = 1
-        let existing = try original ?? context.fetch(lookup).first
-        if let meal = existing {
-            meal.date = date
-            meal.slotRaw = slot.rawValue
-            meal.confirmed = confirmed
-            meal.note = note
-            meal.encodedPortions = bytes
-            meal.photo = photo
-        } else {
-            context.insert(Meal(id: draftID, date: date, slot: slot, confirmed: confirmed, note: note, portions: bytes, photo: photo))
-        }
-        do { try context.save() }
-        catch { context.rollback(); throw error }
-    }
-
 }
 
 enum MealSaveError: LocalizedError {
-    case incomplete, unreadable
+    case incomplete, unreadable, missing
     var errorDescription: String? {
         switch self {
         case .incomplete: "请补全食物、份量和营养值，并核对包装标签。"
+        case .missing: "原餐食已不存在，请返回日记重新查看。"
         case .unreadable: "无法读取原餐食，已保留原始记录。"
         }
     }

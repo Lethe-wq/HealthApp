@@ -19,6 +19,7 @@ func checkWorkoutCutoff() {
     precondition(window.snapshot.week.now == start)
     precondition(report.current.workouts == 1, "Local workout after the last HealthKit read was omitted")
     precondition(report.prior.workouts == 1)
+    print("Local workout cutoff and prior week passed without refreshing HealthKit")
 }
 
 @MainActor func checkChartSelection() {
@@ -47,8 +48,62 @@ func checkWorkoutCutoff() {
     print("Chart drag across 90 days, daylight saving, missing days and release passed")
 }
 
+@MainActor func checkMealChanges() throws {
+    let container = try ModelContainer(for: Meal.self, CompleteDay.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    let db = container.mainContext
+    let suite = "MealChanges-" + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let settings = AppSettings(defaults: prefs)
+    let service = MealService(context: db, settings: settings)
+    func marks() throws -> Set<String> {
+        try Set(ModelContext(container).fetch(FetchDescriptor<CompleteDay>()).map(\.key))
+    }
+    let today = Calendar.current.startOfDay(for: Date())
+    let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+    var draft = MealDraft(day: today)
+    draft.portions = [FoodLibrary.foods[0].portion(amount: 120)]
+    try service.save(draft, confirmed: true)
+    let first = try db.fetch(FetchDescriptor<Meal>())[0]
+    var second = MealDraft(meal: first, copyTo: yesterday)
+    second.note = "昨天"
+    try service.save(second, confirmed: true)
+    try service.mark(today, complete: true)
+    try service.mark(yesterday, complete: true)
+    var moved = MealDraft(meal: first)
+    moved.date = yesterday
+    let correction = PortionCorrection(name: "大米", basis: .per100g, amount: 120)
+    var invalid = moved
+    invalid.portions = []
+    do {
+        try service.save(invalid, confirmed: true, corrections: [correction])
+        preconditionFailure("Incomplete meal was saved")
+    } catch MealSaveError.incomplete {}
+    let before = try marks()
+    precondition(before.count == 2 && settings.corrections.isEmpty && first.date != yesterday)
+    try service.save(moved, confirmed: true, corrections: [correction])
+    let after = try marks()
+    precondition(after.isEmpty, "A moved meal left stale complete-day marks")
+    precondition(settings.corrections == [correction])
+    try service.mark(yesterday, complete: true)
+    let recovery = MealDraft(day: yesterday)
+    try service.save(recovery, confirmed: false, corrections: [.init(name: "草稿", basis: .per100g, amount: 50)])
+    try service.discardRecovery(recovery)
+    let afterDraft = try marks()
+    precondition(afterDraft == [MealAdviceContext.localDate(yesterday)] && settings.corrections == [correction])
+    try service.delete(first)
+    let afterDelete = try marks()
+    precondition(afterDelete.isEmpty)
+    try service.mark(yesterday, complete: true)
+    let remaining = try db.fetch(FetchDescriptor<Meal>())[0]
+    try service.save(MealDraft(meal: remaining), confirmed: true)
+    let afterEdit = try marks()
+    precondition(afterEdit.isEmpty)
+    print("Meal edits, cross-day moves, recovery, corrections and deletion passed")
+}
+
 @MainActor func checkJournal() throws {
-    let schema = Schema([Meal.self,GymSession.self,GymPlan.self])
+    let schema = Schema(versionedSchema: JournalSchemaV2.self)
     func store() throws -> ModelContainer {
         try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     }
@@ -58,18 +113,19 @@ func checkWorkoutCutoff() {
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
     let settings = AppSettings(defaults: prefs), foods = FavoriteFoods(defaults: prefs)
+    let service = MealService(context: db, settings: settings)
     let rice = FoodLibrary.foods[0].portion(amount: 160)
     let egg = FoodLibrary.foods[1].portion(amount: 55)
     let now = Date()
     var draft = MealDraft(day: now)
     draft.photo = Data([0xff,0xd8,0xff])
-    try draft.persist(confirmed: false, in: db)
-    try draft.discardRecovery(in: db)
+    try service.save(draft, confirmed: false)
+    try service.discardRecovery(draft)
     let remaining = try db.fetchCount(FetchDescriptor<Meal>())
     precondition(remaining == 0)
     draft.portions = [rice,egg]
-    try draft.persist(confirmed: true, in: db)
-    try draft.discardRecovery(in: db)
+    try service.save(draft, confirmed: true)
+    try service.discardRecovery(draft)
     let bad = Meal(date: now, slot: .lunch, confirmed: true, note: "",
                    portions: try JSONEncoder().encode([rice,FoodPortion.blank()]), photo: nil)
     precondition(MealLog([bad]).confirmed.isEmpty && MealTotals.byDay([bad]).isEmpty)
@@ -143,7 +199,7 @@ func checkWorkoutCutoff() {
     precondition(sparse.current.calories == nil && sparse.reassessment(profile: profile) == nil)
     try settings.save(profile)
     precondition(AppSettings(defaults: prefs).profile.macroTargets == profile.customMacros)
-    settings.mark(now, complete: true)
+    try service.mark(now, complete: true)
     foods.toggle(rice)
     let plan = GymPlan(.starter)
     db.insert(plan)
@@ -180,13 +236,22 @@ func checkWorkoutCutoff() {
     precondition(count == 3 && again == 0 && restored.profile.targetWeight == 65)
     precondition(restored.provider == .openAI && restored.corrections.isEmpty)
     precondition(restored.profile.macroTargets == profile.customMacros)
-    precondition(saved.contains(rice) && restored.completeDays == settings.completeDays)
+    let importedKeys = try other.fetch(FetchDescriptor<CompleteDay>()).map(\.key)
+    precondition(saved.contains(rice) && importedKeys == [MealAdviceContext.localDate(now)])
+    var conflict = archive
+    conflict.meals[0].id = UUID()
+    let additions = try conflict.restore(into: other, settings: restored, favorites: saved, restoreProfile: false)
+    let marksRemaining = try other.fetchCount(FetchDescriptor<CompleteDay>())
+    precondition(additions == 1 && marksRemaining == 0, "A merge into an occupied day must reset its mark")
     let recovered = try other.fetch(FetchDescriptor<GymSession>())[0]
     precondition(recovered.blocks == session.blocks && recovered.pausedRest == session.pausedRest)
     print("AI correction, recovery cleanup, weekly review, backup round trip and duplicate import passed")
 }
 
 try await MainActor.run {
+    try checkPayloadVersions()
+    try checkStoreMigration()
+    try checkMealChanges()
     checkWorkoutCutoff()
     try checkGuidance()
     checkChartSelection()

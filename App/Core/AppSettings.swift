@@ -40,13 +40,11 @@ final class AppSettings: ObservableObject {
         model = next.models.contains(prior) ? prior : next.models[0]
     }
     @Published private(set) var corrections: [PortionCorrection]
-    @Published private(set) var completeDays: Set<String>
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         corrections = defaults.data(forKey: "portionCorrections")
             .flatMap { try? JSONDecoder().decode([PortionCorrection].self, from: $0) } ?? []
-        completeDays = Set(defaults.stringArray(forKey: "completeDays") ?? [])
         profile = defaults.data(forKey: "personalGoals")
             .flatMap { try? JSONDecoder().decode(PersonalGoals.self, from: $0) } ?? PersonalGoals()
         var saved = defaults.string(forKey: "visionModel") ?? ""
@@ -83,13 +81,6 @@ final class AppSettings: ObservableObject {
         guard let data = try? JSONEncoder().encode(updated) else { return }
         defaults.set(data, forKey: "portionCorrections")
         corrections = updated
-    }
-
-    func mark(_ date: Date, complete: Bool) {
-        let key = MealAdviceContext.localDate(date)
-        guard completeDays.contains(key) != complete else { return }
-        if complete { completeDays.insert(key) } else { completeDays.remove(key) }
-        defaults.set(Array(completeDays), forKey: "completeDays")
     }
 
     func save(_ updated: PersonalGoals) throws {

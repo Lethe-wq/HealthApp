@@ -11,6 +11,7 @@ private struct DayMeals: View {
     let day: Date
     let selectDay: (Date) -> Void
     @Query private var meals: [Meal]
+    @Query private var marks: [CompleteDay]
 
     init(day: Date, selectDay: @escaping (Date) -> Void) {
         self.day = day
@@ -19,15 +20,18 @@ private struct DayMeals: View {
         let start = calendar.startOfDay(for: day)
         let end = calendar.date(byAdding: .day, value: 1, to: start)!
         _meals = Query(Meal.records(from: start, until: end))
+        let key = MealAdviceContext.localDate(day)
+        _marks = Query(filter: #Predicate<CompleteDay> { $0.key == key })
     }
 
-    var body: some View { JournalView(day: day, selectDay: selectDay, log: MealLog(meals)) }
+    var body: some View { JournalView(day: day, selectDay: selectDay, log: MealLog(meals), complete: !marks.isEmpty) }
 }
 
 private struct JournalView: View {
     let day: Date
     let selectDay: (Date) -> Void
     let log: MealLog
+    let complete: Bool
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.modelContext) private var context
     @Environment(\.colorScheme) private var scheme
@@ -123,7 +127,12 @@ private struct JournalView: View {
         }
     }
 
-    private var complete: Bool { settings.completeDays.contains(MealAdviceContext.localDate(day)) }
+    private var meals: MealService { MealService(context: context, settings: settings) }
+
+    private func markComplete(_ value: Bool) {
+        do { try meals.mark(day, complete: value) }
+        catch { errorMessage = "完整日标记未保存。\(error.localizedDescription)" }
+    }
 
     private var journal: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
@@ -169,7 +178,7 @@ private struct JournalView: View {
                 }.padding(.horizontal, 12).padding(.vertical, 6).background(card, in: RoundedRectangle(cornerRadius: 14))
             }
             if !log.confirmed.isEmpty && (day <= Date() || isToday) {
-                Toggle(isOn: Binding(get: { complete }, set: { settings.mark(day, complete: $0) })) {
+                Toggle(isOn: Binding(get: { complete }, set: markComplete)) {
                     Text("这一天已记完整").font(.subheadline.bold())
                     Text("只用完整日计算周报均值。修改已确认餐食后需重新标记。").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(card, in: RoundedRectangle(cornerRadius: 16))
@@ -193,10 +202,8 @@ private struct JournalView: View {
     private func shift(_ days: Int) { if let date = calendar.date(byAdding: .day, value: days, to: day) { select(date) } }
     private func deleteMeal() {
         guard let meal = deleting else { return }
-        let date = meal.date, counted = meal.confirmed
-        context.delete(meal)
-        do { try context.save(); if counted { settings.mark(date, complete: false) } }
-        catch { context.rollback(); errorMessage = "删除失败，请重试。\(error.localizedDescription)" }
+        do { try meals.delete(meal) }
+        catch { errorMessage = "删除失败，请重试。\(error.localizedDescription)" }
         deleting = nil
     }
 }

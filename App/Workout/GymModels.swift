@@ -28,13 +28,13 @@ final class GymPlan {
 
 private enum GymStorage {
     // Payloads are concrete Codable value types containing only plist primitives.
-    static func encode<T: Encodable>(_ value: T) -> Data {
-        do { return try PropertyListEncoder().encode(value) }
+    static func encode<T: Codable>(_ value: [T]) -> Data {
+        do { return try PropertyListEncoder().encode(StoredList(value)) }
         catch { preconditionFailure("Invalid workout storage payload: \(error)") }
     }
 
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
-        try? PropertyListDecoder().decode(type, from: data)
+    static func decode<T: Codable>(_ type: [T].Type, from data: Data) -> [T]? {
+        try? PropertyListDecoder().decode(StoredList<T>.self, from: data).items
     }
 }
 
