@@ -4,7 +4,6 @@ import HealthKit
 
 @MainActor
 final class HealthStore: ObservableObject {
-    static let shareSummaryKey = "shareHealthSummary"
     private static let selectionKey = "healthReadTypes"
 
     @Published private(set) var selected: Set<HealthMetric>
@@ -23,9 +22,9 @@ final class HealthStore: ObservableObject {
         selected = Set(stored.compactMap(HealthMetric.init(rawValue:)))
     }
 
-    var aiSummary: String? {
+    func aiSummary(for provider: AIProvider) -> String? {
         guard isForeground, !isLoading else { return nil }
-        return snapshot.summary(selected: selected, share: UserDefaults.standard.bool(forKey: Self.shareSummaryKey))
+        return snapshot.summary(selected: selected, share: UserDefaults.standard.bool(forKey: provider.summaryKey))
     }
 
     func invalidate() {

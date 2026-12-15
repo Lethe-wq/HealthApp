@@ -184,11 +184,7 @@ enum LabelParser {
 
 enum MealAdviceContext {
     static func localDate(_ day: Date, timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: day)
+        day.formatted(Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day())
     }
 
     static func healthSummary(for day: Date, now: Date = Date(), calendar: Calendar = .current,

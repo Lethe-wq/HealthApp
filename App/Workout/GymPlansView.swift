@@ -149,7 +149,7 @@ struct GymAIPlanView: View {
                             }
                         }
                     } footer: {
-                        Text(health.aiSummary == nil ? "将训练条件发送给智谱生成计划。" : "将训练条件和已允许分享的健康摘要发送给智谱。")
+                        Text(health.aiSummary(for: settings.provider) == nil ? "将训练条件发送给\(settings.provider.rawValue)生成计划。" : "将训练条件和已允许分享的健康摘要发送给\(settings.provider.rawValue)。")
                     }
                 }
                 .disabled(busy)
@@ -177,7 +177,7 @@ struct GymAIPlanView: View {
         days 必须恰好 \(frequency) 项，每天 1–12 个动作，每个动作 1–12 组、每组 1–100 次、组间休息 0–600 秒。
         """
         do {
-            let summary = health.aiSummary.map { "\n已授权的健康摘要：\($0)" } ?? ""
+            let summary = health.aiSummary(for: settings.provider).map { "\n已授权的健康摘要：\($0)" } ?? ""
             let result = try await AIClient.complete(prompt: prompt + summary, model: settings.model)
             try Task.checkCancellation()
             response = result

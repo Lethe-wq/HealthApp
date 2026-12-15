@@ -8,6 +8,10 @@ precondition(week.days.count == 7)
 precondition(calendar.component(.day, from: week.firstDay) == 4)
 precondition(week.days.allSatisfy { calendar.component(.hour, from: $0) == 0 })
 precondition(week.days[5].timeIntervalSince(week.days[4]) == 23 * 3600)
+let timestamps = [noon, noon.addingTimeInterval(100), noon.addingTimeInterval(400)]
+for (offset, index) in [(-2,0), (50,0), (51,1), (100,1), (249,1), (255,2), (500,2)] {
+    precondition(nearestSample(in: timestamps, to: noon.addingTimeInterval(Double(offset)), time: { $0 }) == timestamps[index])
+}
 
 func weight(_ index: Int, _ hour: Int, _ kilograms: Double) -> WeightReading {
     WeightReading(id: UUID(), date: week.days[index].addingTimeInterval(Double(hour) * 3600), kilograms: kilograms)

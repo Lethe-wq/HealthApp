@@ -20,6 +20,39 @@ enum GoalDirection: String, Codable, CaseIterable {
     case gradual = "温和减脂", maintain = "维持体重"
 }
 
+/// Only manual values are persisted. Automatic values follow the current energy
+/// and protein goals, including goals saved before these fields existed.
+struct MacroTargets: Codable, Equatable {
+    let carbs: Double
+    let fat: Double
+
+    var valid: Bool { (1...2500).contains(carbs) && (1...1100).contains(fat) }
+
+    func energy(protein: Double) -> Double { (protein + carbs) * 4 + fat * 9 }
+
+    static func estimated(calories: Double, protein: Double) -> Self? {
+        guard (1...10000).contains(calories), (1...1000).contains(protein) else { return nil }
+        let fatEnergy = calories * 0.25
+        let remaining = calories - protein * 4 - fatEnergy
+        let targets = Self(carbs: (remaining / 4 * 10).rounded() / 10,
+                           fat: (fatEnergy / 9 * 10).rounded() / 10)
+        return targets.valid ? targets : nil
+    }
+}
+
+struct IntakeProgress {
+    let amount: Double
+    let target: Double?
+
+    init(_ amount: Double, target: Double?) {
+        self.amount = amount.isFinite ? max(0, amount) : 0
+        self.target = target.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    var fraction: Double { target.map { min(1, amount / $0) } ?? 0 }
+    var remaining: Double? { target.map { $0 - amount } }
+}
+
 struct GoalEstimate {
     let calories: Double
     let protein: Double

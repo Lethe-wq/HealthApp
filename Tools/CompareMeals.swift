@@ -65,7 +65,7 @@ private struct Result: Encodable {
             let url = URL(fileURLWithPath: sample.image, relativeTo: manifest.deletingLastPathComponent())
             let image = try jpeg(at: url)
             let stages = [("", "initial")] + (sample.correction.flatMap { $0.isEmpty ? nil : [($0, "corrected")] } ?? [])
-            for model in AIWire.models where !unavailable.contains(model) {
+            for model in AIProvider.zhipu.models where !unavailable.contains(model) {
                 for (note, stage) in stages {
                     let start = Date()
                     var result = Result(sample: idx + 1, model: model, stage: stage, seconds: 0)
@@ -117,7 +117,7 @@ private struct Result: Encodable {
                     if unavailable.contains(model) { break }
                 }
             }
-            if unavailable.count == AIWire.models.count { break }
+            if unavailable.count == AIProvider.zhipu.models.count { break }
         }
         if failed { exit(1) }
     }

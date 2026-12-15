@@ -2,14 +2,16 @@ import Foundation
 import Security
 
 enum KeyVault {
-    private static let entry: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrAccount as String: "zhipu-standard-api",
-        kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "FoodJournal") + ".credentials"
-    ]
+    private static func entry(_ provider: AIProvider) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: provider.account,
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "FoodJournal") + ".credentials"
+        ]
+    }
 
-    static func read() throws -> String? {
-        var query = entry
+    static func read(_ provider: AIProvider) throws -> String? {
+        var query = entry(provider)
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &value)
@@ -18,7 +20,8 @@ enum KeyVault {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    static func set(_ key: String) throws {
+    static func set(_ key: String, for provider: AIProvider) throws {
+        let entry = entry(provider)
         let value: [String: Any] = [kSecValueData as String: Data(key.utf8),
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         var status = SecItemUpdate(entry as CFDictionary, value as CFDictionary)
@@ -28,8 +31,8 @@ enum KeyVault {
         guard status == errSecSuccess else { throw failure(status) }
     }
 
-    static func remove() throws {
-        let status = SecItemDelete(entry as CFDictionary)
+    static func remove(_ provider: AIProvider) throws {
+        let status = SecItemDelete(entry(provider) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw failure(status) }
     }
 
@@ -40,8 +43,11 @@ enum KeyVault {
 
 enum AIClient {
     static func complete(prompt: String, image: Data? = nil, model: String) async throws -> AIResponse {
-        guard let stored = try KeyVault.read() else { throw AIError.missingKey }
-        let key = try AIWire.normalizedKey(stored)
+        guard let provider = AIProvider.provider(for: model) else { throw AIError.unsupportedModel }
+        guard let stored = try KeyVault.read(provider) else {
+            throw provider == .openAI ? AIError.openAIKey : AIError.missingKey
+        }
+        let key = try AIWire.normalizedKey(stored, for: provider)
         let request = try AIWire.request(prompt: prompt, image: image, model: model, key: key)
         let (data, status) = try await AITransport.send(request)
         try Task.checkCancellation()

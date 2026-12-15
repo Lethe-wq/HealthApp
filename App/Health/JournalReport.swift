@@ -1,5 +1,48 @@
 import Foundation
 
+struct HistorySeries {
+    struct Point: Identifiable {
+        let day: Date
+        let center: Date
+        let value: Double
+        let included: Bool
+        var id: Date { day }
+    }
+
+    let points: [Point]
+    let includedCount: Int
+    let mean: Double?
+    let domain: ClosedRange<Date>
+
+    init(week: HealthWeek, period: Int, marked: Set<String>, isWeight: Bool, value: (Date) -> Double?) {
+        let calendar = week.calendar
+        let start = calendar.date(byAdding: .day, value: 1 - period, to: week.today)!
+        let end = calendar.date(byAdding: .day, value: 1, to: week.today)!
+        domain = start...end
+        var samples: [Point] = []
+        var sum = 0.0, count = 0
+        var day = start
+        while day < end {
+            let next = calendar.date(byAdding: .day, value: 1, to: day)!
+            if let number = value(day) {
+                let included = isWeight || marked.contains(MealAdviceContext.localDate(day, timeZone: calendar.timeZone))
+                if included { sum += number; count += 1 }
+                // Day marks sit at the center of the local day, including 23/25-hour days.
+                let center = day.addingTimeInterval(next.timeIntervalSince(day) / 2)
+                samples.append(Point(day: day, center: center, value: number, included: included))
+            }
+            day = next
+        }
+        points = samples
+        includedCount = count
+        mean = count > 0 ? sum / Double(count) : nil
+    }
+
+    func nearest(to date: Date) -> Point? {
+        nearestSample(in: points, to: date, time: { $0.center })
+    }
+}
+
 struct PeriodReview {
     let days: [Date]
     let logged: [Date: MealTotals]

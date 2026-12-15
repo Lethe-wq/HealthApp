@@ -84,7 +84,6 @@ private struct HistoryChart: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var metric: Metric = .calories
     @State private var period = 7
-    @State private var selection: Date?
 
     private var unit: String { metric == .weight ? "千克" : metric == .calories ? "千卡" : "克" }
     private func value(_ date: Date) -> Double? {
@@ -96,15 +95,9 @@ private struct HistoryChart: View {
         case .fat: totals[date]?.fat
         }
     }
-    private func eligible(_ date: Date) -> Bool {
-        metric == .weight || settings.completeDays.contains(MealAdviceContext.localDate(date))
-    }
-
     var body: some View {
-        let dates = (1-period...0).compactMap { week.calendar.date(byAdding: .day, value: $0, to: week.today) }
-        let measured = dates.filter { value($0) != nil }
-        let valid = measured.filter(eligible).compactMap(value)
-        let end = week.calendar.date(byAdding: .day, value: 1, to: week.today)!
+        let series = HistorySeries(week: week, period: period, marked: settings.completeDays,
+                                   isWeight: metric == .weight, value: value)
         Section {
             Picker("时间范围", selection: $period) {
                 ForEach([7,30,90], id: \.self) { Text("\($0) 天").tag($0) }
@@ -112,45 +105,77 @@ private struct HistoryChart: View {
             Picker("指标", selection: $metric) {
                 ForEach(Metric.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            if !valid.isEmpty {
+            if let mean = series.mean {
                 LabeledContent(metric == .weight ? "测量日均重" : "完整记录日均\(metric.rawValue)") {
-                    Text("\((valid.reduce(0,+) / Double(valid.count)).mealNumber(1)) \(unit)").bold()
+                    Text("\(mean.mealNumber(1)) \(unit)").bold()
                 }
             }
-            if measured.isEmpty {
+            if series.points.isEmpty {
                 Text(metric == .weight ? "暂无可见体重，请在「健康数据」选择体重并授权。" : "确认餐食后可查看这个时段的趋势。")
                     .foregroundStyle(.secondary)
             } else {
-                Chart(dates, id: \.self) { day in
-                    if let number = value(day) {
-                        if metric == .weight {
-                            PointMark(x: .value("日期", day, unit: .day), y: .value(unit, number))
-                                .foregroundStyle(JournalStyle.ink)
-                        } else {
-                            BarMark(x: .value("日期", day, unit: .day), y: .value(unit, number))
-                                .foregroundStyle(eligible(day) ? JournalStyle.ink : .orange)
-                                .cornerRadius(3)
-                        }
-                    }
-                    if metric == .weight, let target = settings.profile.targetWeight, day == week.today {
-                        RuleMark(y: .value("目标", target)).foregroundStyle(.orange)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4,4]))
-                    }
-                }
-                .chartXScale(domain: (dates.first ?? week.firstDay)...end)
-                .chartYScale(domain: .automatic(includesZero: metric != .weight))
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisValueLabel(format: .dateTime.month().day()) } }
-                .chartXSelection(value: $selection)
-                .frame(height: 166).padding(.vertical, 6)
-                if let selection, let date = measured.min(by: { abs($0.timeIntervalSince(selection)) < abs($1.timeIntervalSince(selection)) }),
-                   let v = value(date) {
-                    Text("\(date.formatted(.dateTime.month().day())) · \(v.mealNumber(1)) \(unit)").font(.footnote.monospacedDigit())
-                }
+                HistoryPlot(series: series, unit: unit, isWeight: metric == .weight,
+                            targetWeight: settings.profile.targetWeight)
+                    .id("\(period)-\(metric.rawValue)")
             }
         } header: { Text("长期趋势") } footer: {
-            Text(metric == .weight ? "有测量的 \(valid.count) 天，每天取最后一次体重。虚线代表已设置的目标。" :
-                    "绿色为完整日（\(valid.count) 天），橙色为部分记录。未标记完整的日期不计入均值。拖动图表查看数值。")
+            Text(metric == .weight ? "有测量的 \(series.includedCount) 天，每天取最后一次体重。虚线代表已设置的目标。" :
+                    "绿色为完整日（\(series.includedCount) 天），橙色为部分记录。未标记完整的日期不计入均值。")
         }
+    }
+}
+
+private struct HistoryPlot: View {
+    let series: HistorySeries
+    let unit: String
+    let isWeight: Bool
+    let targetWeight: Double?
+    @State private var selection: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Chart {
+                ForEach(series.points) { point in
+                    if isWeight {
+                        PointMark(x: .value("日期", point.day, unit: .day), y: .value(unit, point.value))
+                            .foregroundStyle(JournalStyle.ink)
+                    } else {
+                        BarMark(x: .value("日期", point.day, unit: .day), y: .value(unit, point.value))
+                            .foregroundStyle(point.included ? JournalStyle.ink : .orange)
+                            .cornerRadius(3)
+                    }
+                }
+                if isWeight, let targetWeight {
+                    RuleMark(y: .value("目标", targetWeight)).foregroundStyle(.orange)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4,4]))
+                }
+            }
+            .chartXScale(domain: series.domain)
+            .chartYScale(domain: .automatic(includesZero: !isWeight))
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisValueLabel(format: .dateTime.month().day()) } }
+            .chartXSelection(value: $selection.snapping { series.nearest(to: $0)?.center })
+            .chartOverlay { proxy in
+                ChartCursor(proxy: proxy, selection: $selection, color: JournalStyle.ink) { series.nearest(to: $0)?.value }
+            }
+            .frame(height: 166).padding(.vertical, 6)
+            HistoryReadout(series: series, unit: unit, selection: $selection)
+        }
+    }
+}
+
+private struct HistoryReadout: View {
+    let series: HistorySeries
+    let unit: String
+    @Binding var selection: Date?
+
+    var body: some View {
+        Group {
+            if let selection, let point = series.nearest(to: selection) {
+                Text("\(point.day.formatted(.dateTime.month().day())) · \(point.value.mealNumber(1)) \(unit)")
+            } else {
+                Text("拖动图表查看数值").foregroundStyle(.secondary)
+            }
+        }.font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
     }
 }
 
@@ -170,7 +195,7 @@ private struct ReportDetail: View {
         近七天（含今天）\(report.current.nutritionSummary)
         此前七天\(report.prior.nutritionSummary)
         \(p.confirmed ? "目标 \(p.calories) 千卡、蛋白质 \(p.protein) 克" : "没有设置目标")
-        \(health.aiSummary ?? "")
+        \(health.aiSummary(for: settings.provider) ?? "")
         """
     }
 
@@ -221,6 +246,7 @@ private struct ReportDetail: View {
                                 Button("取消", role: .cancel) {}
                             } message: {
                                 Text(settings.profile.confirmed ? "蛋白质目标保持不变。" : "同时设置蛋白质目标 \(estimate.protein.mealNumber()) 克。")
+                                Text(settings.profile.customMacros == nil ? "碳水和脂肪将随热量重新估算。" : "自定义碳水和脂肪目标保持不变。")
                             }
                     } else {
                         Text("请在设置中补全可用于估算的成人资料，并在两个七天时段各积累至少 5 个完整记录日、3 个体重测量日。资料不足时保留原目标。").font(.subheadline)
@@ -235,12 +261,13 @@ private struct ReportDetail: View {
                     if task != nil { ProgressView("正在生成周总结…") }
                     Button("生成 AI 周总结", systemImage: "sparkles") { generate() }
                         .disabled(task != nil || current.logged.isEmpty)
-                    DisclosureGroup("查看发给智谱的统计") { Text(input).font(.footnote) }
+                    DisclosureGroup("查看发给\(settings.provider.rawValue)的统计") { Text(input).font(.footnote) }
                 } header: { Text("本周回顾") } footer: {
                     Text("仅发送两周饮食统计和营养目标。已允许分享健康摘要时，附加近七天健康摘要。不会自动修改目标。")
                 }
             }.navigationTitle("减脂周报").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { dismiss() } }
+                .onChange(of: settings.model) { _, _ in clear() }
                 .onChange(of: input) { _, _ in clear() }
                 .onDisappear { clear() }
         }
@@ -266,10 +293,11 @@ private struct ReportDetail: View {
 
     private func generate() {
         clear()
+        let model = settings.model
         let prompt = "用中文写一段简短饮食周报和一个下周可执行的记录建议。区分完整和部分记录，缺失不等于零。不做诊断，不调整热量、不建议节食或补偿运动。不输出 Markdown。\n" + input
         task = Task {
             do {
-                let reply = try await AIClient.complete(prompt: prompt, model: settings.model)
+                let reply = try await AIClient.complete(prompt: prompt, model: model)
                 _ = try reply.content
                 try Task.checkCancellation()
                 response = reply

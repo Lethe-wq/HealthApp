@@ -16,6 +16,6 @@ run persistence App/Nutrition/{NutritionCore,FoodCatalog,FavoriteFoods,Meal}.swi
 run label-vision App/Nutrition/{NutritionCore,MealEstimate,FoodLabelReader}.swift Tests/NutritionTests/Vision/main.swift
 run training App/Workout/{GymCore,GymModels}.swift Tests/WorkoutTests/main.swift
 run health App/Health/HealthMetrics.swift Tests/HealthTests/main.swift
-run journal App/Core/{AppSettings,Goals,AIWire}.swift App/Health/{HealthMetrics,JournalReport}.swift \
-    App/Nutrition/{NutritionCore,FoodCatalog,FavoriteFoods,Meal,MealEstimate}.swift \
-    App/Workout/{GymCore,GymModels}.swift App/Backup/JournalArchive.swift Tests/JournalTests/main.swift
+run journal App/Core/{AppSettings,Goals,AIWire}.swift App/Health/{HealthMetrics,JournalReport,ChartSelection}.swift \
+    App/Nutrition/{NutritionCore,FoodCatalog,FavoriteFoods,Meal,MealEstimate,PortionMemory,NextMeal}.swift \
+    App/Workout/{GymCore,GymModels}.swift App/Backup/JournalArchive.swift Tests/JournalTests/{MealGuidance,main}.swift

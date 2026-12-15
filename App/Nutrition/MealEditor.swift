@@ -27,11 +27,15 @@ struct MealEditor: View {
     @State private var estimates: [FoodPortion] = []
     @State private var recognitionResponse: AIResponse?
     @State private var showEstimates = false
+    @State private var origins: [UUID: FoodPortion]
+    @State private var rememberChanges = true
+    @State private var accepted: Set<UUID> = []
     let didSave: (Date) -> Void
 
     init(draft: MealDraft, didSave: @escaping (Date) -> Void) {
         _draft = State(initialValue: draft)
         initial = draft
+        _origins = State(initialValue: Dictionary(draft.portions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
         self.didSave = didSave
     }
 
@@ -79,6 +83,18 @@ struct MealEditor: View {
                     Button { editing = .blank() } label: { Label("手动添加食物", systemImage: "square.and.pencil") }
                 } header: { Text("餐中食物") } footer: { Text("点击食物可调整份量，左滑可删除。标签照片仅在本机识别。") }
                 if !showsPhotoFirst { photoSection }
+                if !corrections.isEmpty {
+                    Section {
+                        Toggle("确认后在本机记住份量修正", isOn: $rememberChanges)
+                        if rememberChanges {
+                            ForEach(corrections) { change in
+                                LabeledContent(change.name, value: "\(change.amount.mealNumber(2)) \(change.basis.unit)")
+                            }
+                        }
+                    } footer: {
+                        Text("只在确认餐食后记住。下次 AI 识别同名食物时供你选用，可在设置中删除。")
+                    }
+                }
                 Section {
                     let totals = MealTotals(draft.portions)
                     LabeledContent("已补全食物小计", value: "\(totals.energy.mealNumber()) 千卡")
@@ -197,16 +213,51 @@ struct MealEditor: View {
                 Button("复制备注到 AI 输入框") { instruction = draft.note }
             }
         } header: { Text("AI 记餐") } footer: {
-            Text("例如“两碗米饭、150 克鸡胸肉”。已有食物可说“米饭只吃一半”。发送给智谱的内容包括文字、已选餐照和当前餐的食物名称及份量。")
+            Text("例如“两碗米饭、150 克鸡胸肉”。已有食物可说“米饭只吃一半”。发送给\(settings.provider.rawValue)的内容包括文字、已选餐照和当前餐的食物名称及份量。")
         }
+    }
+
+    private var corrections: [PortionCorrection] {
+        PortionCorrection.changes(from: origins, to: draft.portions).filter { !settings.corrections.contains($0) }
+    }
+
+    private func suggestion(for item: FoodPortion) -> PortionCorrection? {
+        guard !draft.portions.contains(where: { $0.id == item.id }) else { return nil }
+        return settings.corrections.first { $0.matches(item) }
+    }
+
+    private func reviewed(_ item: FoodPortion) -> FoodPortion {
+        guard accepted.contains(item.id), let correction = suggestion(for: item) else { return item }
+        var copy = item
+        copy.setAmount(correction.amount)
+        return copy
+    }
+
+    private func applyEstimates() {
+        for item in estimates {
+            if let original = origins[item.id], original.name == item.name, original.basis == item.basis { continue }
+            origins[item.id] = item
+        }
+        draft.portions = estimates.map(reviewed)
+        instruction = ""
+        showEstimates = false
     }
 
     private var estimatesSheet: some View {
         NavigationStack {
             List {
                 if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
+                if let focus = PortionCorrection.reviewFirst(estimates.map(reviewed)) {
+                    Section {
+                        Label("优先核对 · \(focus.name)", systemImage: "scope").font(.headline)
+                        let range = focus.energyInterval
+                        Text("这项的份量对估算影响最大，热量约 \(range.lowerBound.mealNumber())–\(range.upperBound.mealNumber()) 千卡。应用后点开食物，可按实际吃下的份量调整。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
                 Section("更新后的整餐") {
-                    ForEach(estimates) { item in
+                    ForEach(estimates) { estimate in
+                        let item = reviewed(estimate)
                         let previous = draft.portions.first { $0.id == item.id }
                         VStack(alignment: .leading, spacing: 5) {
                             Text(previous == nil ? "新增" : previous == item ? "保留" : "修改").font(.caption.bold()).foregroundStyle(.secondary)
@@ -214,6 +265,14 @@ struct MealEditor: View {
                                 Text("\(previous.name) · \(previous.amount.mealNumber(2)) \(previous.basis.unit)").strikethrough().foregroundStyle(.secondary)
                             }
                             Text("\(item.name) · \(item.amount.mealNumber(2)) \(item.basis.unit)").font(.headline)
+                            if let change = suggestion(for: estimate) {
+                                let selected = accepted.contains(estimate.id)
+                                Text("本次 AI 估算 \(estimate.amount.mealNumber(2)) \(estimate.basis.unit) · 上次修正 \(change.amount.mealNumber(2)) \(change.basis.unit)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button(selected ? "恢复本次估算" : "采用上次份量", systemImage: selected ? "arrow.uturn.backward" : "clock.arrow.circlepath") {
+                                    if selected { accepted.remove(estimate.id) } else { accepted.insert(estimate.id) }
+                                }.buttonStyle(.borderless).font(.subheadline)
+                            }
                             if let energy = item.total.energyKcal {
                                 Text("\(energy.mealNumber()) 千卡 · \(item.source.rawValue)").font(.subheadline)
                             }
@@ -227,11 +286,7 @@ struct MealEditor: View {
                     }
                 }
                 Section {
-                    Button("应用到这餐") {
-                        draft.portions = estimates
-                        instruction = ""
-                        showEstimates = false
-                    }
+                    Button("应用到这餐", action: applyEstimates)
                 } footer: { Text("请先核对修改内容。应用后仍可逐项调整，确认餐食后才计入汇总。") }
             }.navigationTitle("核对 AI 结果").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showEstimates = false } } }
@@ -287,6 +342,7 @@ struct MealEditor: View {
             try Task.checkCancellation()
             recognitionResponse = response
             estimates = try MealEstimate.revised(response.content, existing: draft.portions)
+            accepted = []
             showEstimates = true
         }
     }
@@ -309,6 +365,7 @@ struct MealEditor: View {
             let priorDay = draft.original?.date
             let previouslyConfirmed = draft.original?.confirmed == true
             try saving.persist(confirmed: confirmed, in: context)
+            if confirmed && rememberChanges { settings.remember(corrections) }
             if let priorDay, previouslyConfirmed { settings.mark(priorDay, complete: false) }
             if confirmed { settings.mark(draft.date, complete: false) }
             didSave(draft.date)

@@ -47,6 +47,21 @@ struct BodyReading: Identifiable {
     }
 }
 
+// Both charts store samples oldest first. Snap to an actual measurement, not
+// every fractional timestamp along the drag. On ties keep the earlier point.
+func nearestSample<T>(in samples: [T], to date: Date, time: (T) -> Date) -> T? {
+    var low = 0, high = samples.count
+    while low < high {
+        let middle = low + (high - low) / 2
+        if time(samples[middle]) < date { low = middle + 1 }
+        else { high = middle }
+    }
+    if low == 0 { return samples.first }
+    if low == samples.count { return samples.last }
+    let before = samples[low - 1], after = samples[low]
+    return date.timeIntervalSince(time(before)) <= time(after).timeIntervalSince(date) ? before : after
+}
+
 struct BodyHistory {
     static let limit = 30
     // Oldest first for Charts. The record list displays the same readings in reverse.
@@ -59,7 +74,7 @@ struct BodyHistory {
     }
 
     func nearest(to date: Date) -> BodyReading? {
-        readings.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+        nearestSample(in: readings, to: date, time: { $0.date })
     }
 
     var valueRange: ClosedRange<Double> {

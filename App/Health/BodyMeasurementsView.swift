@@ -72,30 +72,9 @@ private struct BodyTrendChart: View {
         return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
     }
 
-    private func change(_ difference: Double) -> String {
-        let rounded = (difference * 100).rounded() / 100
-        if rounded == 0 { return "与首次持平" }
-        let unit = metric == .bodyFat ? " 个百分点" : ""
-        return "较首次 \(rounded > 0 ? "+" : "−")\(abs(rounded).mealNumber(2))\(unit)"
-    }
-
     var body: some View {
-        let selected = selectedDate.flatMap { history.nearest(to: $0) }
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                if let sample = selected {
-                    Text(sample.date.formatted(date: .abbreviated, time: .shortened))
-                    Spacer()
-                    Text("\(sample.value.mealNumber(2))\(metric.unit)").bold().foregroundStyle(color)
-                } else if let first = history.readings.first, let last = history.readings.last {
-                    Text("最近 \(history.readings.count) 次记录")
-                    Spacer()
-                    if history.readings.count > 1 {
-                        Text(change(last.value - first.value)).bold().foregroundStyle(color)
-                    }
-                }
-            }
-            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            BodyChartHeader(metric: metric, history: history, color: color, selection: $selectedDate)
             Chart {
                 ForEach(history.readings) { sample in
                     LineMark(x: .value("测量时间", sample.date), y: .value(metric.name, sample.value))
@@ -103,16 +82,10 @@ private struct BodyTrendChart: View {
                         .foregroundStyle(color)
                         .accessibilityHidden(true)
                     PointMark(x: .value("测量时间", sample.date), y: .value(metric.name, sample.value))
-                        .symbolSize(sample.id == selected?.id ? 85 : 28)
+                        .symbolSize(28)
                         .foregroundStyle(color)
                         .accessibilityLabel(sample.date.formatted(date: .abbreviated, time: .shortened))
                         .accessibilityValue("\(sample.value.mealNumber(2))\(metric.unit)")
-                }
-                if let selected {
-                    RuleMark(x: .value("选中时间", selected.date))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .foregroundStyle(color.opacity(0.6))
-                        .accessibilityHidden(true)
                 }
             }
             .chartXScale(range: .plotDimension(startPadding: 6, endPadding: 6))
@@ -135,7 +108,10 @@ private struct BodyTrendChart: View {
                     }
                 }
             }
-            .chartXSelection(value: $selectedDate)
+            .chartXSelection(value: $selectedDate.snapping { history.nearest(to: $0)?.date })
+            .chartOverlay { proxy in
+                ChartCursor(proxy: proxy, selection: $selectedDate, color: color) { history.nearest(to: $0)?.value }
+            }
             .frame(height: 150)
             .accessibilityLabel("\(metric.name)变化折线图")
             if history.readings.count == 1 {
@@ -143,6 +119,39 @@ private struct BodyTrendChart: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+private struct BodyChartHeader: View {
+    let metric: HealthMetric
+    let history: BodyHistory
+    let color: Color
+    @Binding var selection: Date?
+
+    private func change(_ difference: Double) -> String {
+        let rounded = (difference * 100).rounded() / 100
+        if rounded == 0 { return "与首次持平" }
+        let unit = metric == .bodyFat ? " 个百分点" : ""
+        return "较首次 \(rounded > 0 ? "+" : "−")\(abs(rounded).mealNumber(2))\(unit)"
+    }
+
+    var body: some View {
+        let selected = selection.flatMap { history.nearest(to: $0) }
+        HStack(alignment: .firstTextBaseline) {
+            if let sample = selected {
+                Text(sample.date.formatted(date: .abbreviated, time: .shortened))
+                Spacer()
+                Text("\(sample.value.mealNumber(2))\(metric.unit)").bold().foregroundStyle(color)
+            } else if let first = history.readings.first, let last = history.readings.last {
+                Text("最近 \(history.readings.count) 次记录")
+                Spacer()
+                if history.readings.count > 1 {
+                    Text(change(last.value - first.value)).bold().foregroundStyle(color)
+                }
+            }
+        }
+        .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+        .lineLimit(1).minimumScaleFactor(0.75)
     }
 }
 

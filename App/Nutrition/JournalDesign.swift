@@ -19,6 +19,8 @@ struct IntakeCard: View {
     let openSettings: () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var goal: Bool { profile.confirmed && profile.calories > 0 }
     private var gap: Double { profile.calories - totals.energy }
     private var progress: Double { goal ? min(1, totals.energy / profile.calories) : 0 }
@@ -48,6 +50,7 @@ struct IntakeCard: View {
                         Circle().trim(from: 0, to: progress)
                             .stroke(accent, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                             .rotationEffect(.degrees(-90))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: progress)
                         VStack(spacing: 4) {
                             Image(systemName: "fork.knife")
                             Text("\(mealCount) 餐").font(.caption.bold())
@@ -59,36 +62,69 @@ struct IntakeCard: View {
                 Text("按份量估算约 \(totals.low.mealNumber())–\(totals.high.mealNumber()) 千卡").font(.caption)
             }
             Rectangle().fill(.white.opacity(0.2)).frame(height: 1)
-            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))
+            let targets = profile.macroTargets
+            let layout = size >= .xxLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
             layout {
-                nutrient("蛋白质", totals.protein, accent: JournalStyle.mint)
-                nutrient("碳水", totals.carbs, accent: JournalStyle.apricot)
-                nutrient("脂肪", totals.fat, accent: Color(red: 0.66, green: 0.85, blue: 1))
+                nutrient("蛋白质", totals.protein, target: goal ? profile.protein : nil, accent: JournalStyle.mint)
+                nutrient("碳水", totals.carbs, target: targets?.carbs, accent: JournalStyle.apricot)
+                nutrient("脂肪", totals.fat, target: targets?.fat, accent: Color(red: 0.66, green: 0.85, blue: 1))
             }
-            if goal && profile.protein > 0 {
-                GeometryReader { bounds in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.2))
-                        Capsule().fill(JournalStyle.mint)
-                            .frame(width: bounds.size.width * min(1, totals.protein / profile.protein))
-                    }
-                }.frame(height: 5).accessibilityHidden(true)
-                Text("蛋白质目标 \(profile.protein.mealNumber()) 克 · " +
-                     (totals.protein >= profile.protein ? "已达到" : "还差 \((profile.protein - totals.protein).mealNumber(1)) 克"))
-                    .font(.caption).padding(.top, -8)
+            if goal {
+                Button(action: openSettings) {
+                    HStack {
+                        Text(targets == nil ? "请核对热量与蛋白质目标" :
+                            (profile.customMacros == nil ? "碳水和脂肪为估算目标" : "已自定义碳水和脂肪"))
+                            .foregroundStyle(.white.opacity(0.84))
+                        Spacer(minLength: 4)
+                        Label("调整目标", systemImage: "slider.horizontal.3").foregroundStyle(JournalStyle.mint)
+                    }.font(.caption.weight(.medium)).padding(.vertical, 4).contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
         }.padding(20).foregroundStyle(.white)
             .background(JournalStyle.hero, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
-    private func nutrient(_ label: String, _ value: Double, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func nutrient(_ label: String, _ value: Double, target: Double?, accent: Color) -> some View {
+        let intake = IntakeProgress(value, target: target)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Circle().fill(accent).frame(width: 6, height: 6)
-                Text(label).font(.caption)
+                Text(label).font(.subheadline.weight(.medium))
             }
-            Text("\(value.mealNumber(1)) 克").font(.headline.monospacedDigit())
-        }.frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(intake.amount.mealNumber(1)) 克")
+                .font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                .accessibilityLabel("已摄入 \(intake.amount.mealNumber(1)) 克")
+            Text(intake.target.map { "目标 \($0.mealNumber(1)) 克" } ?? "未设目标")
+                .font(.caption).foregroundStyle(.white.opacity(0.85)).lineLimit(1).minimumScaleFactor(0.7)
+            Capsule().fill(.white.opacity(0.16))
+                .frame(height: 6)
+                .overlay(alignment: .leading) {
+                    IntakeFill(fraction: intake.fraction).fill(accent)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: intake.fraction)
+                }.padding(.vertical, 2).accessibilityHidden(true)
+            if let gap = intake.remaining {
+                let amount = (abs(gap) * 10).rounded() / 10
+                Text(amount == 0 ? "已达标" : "\(gap < 0 ? "超出" : "还差") \(amount.mealNumber(1)) 克")
+                    .font(.caption.weight(.medium)).foregroundStyle(accent)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }.monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+}
+
+// Animate only the filled path. The track and surrounding scroll layout stay fixed.
+private struct IntakeFill: Shape {
+    var fraction: Double
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Capsule().path(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width * fraction, height: rect.height))
     }
 }
 
