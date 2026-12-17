@@ -9,13 +9,15 @@ struct GoalDraft: Equatable {
     var carbs: String
     var fat: String
     var targetWeight: String
-    var byWeek: Bool
+    enum Method { case formula, weekly, manual }
+    var method: Method
+    var weeklyOverride = false
     var weeklyLoss: String
     var deficit: DeficitDraft
 
     init(_ saved: PersonalGoals = PersonalGoals()) {
         profile = saved
-        byWeek = saved.usesWeeklyGoal
+        method = saved.usesWeeklyGoal ? .weekly : .formula
         weeklyLoss = saved.weeklyLossKg.map(Self.input) ?? ""
         deficit = DeficitDraft(saved.customDeficitLimits)
         targetWeight = saved.targetWeight.map(Self.input) ?? ""
@@ -24,13 +26,17 @@ struct GoalDraft: Equatable {
         manualMacros = saved.customMacros != nil
         carbs = saved.customMacros.map { Self.input($0.carbs) } ?? ""
         fat = saved.customMacros.map { Self.input($0.fat) } ?? ""
+        // Older profiles store the accepted value, not the input method.
+        if saved.confirmed && !saved.usesWeeklyGoal && currentEstimate?.calories != saved.calories {
+            method = .manual
+        }
     }
 
     static func input(_ value: Double) -> String {
         Int(exactly: value).map(String.init) ?? String(value)
     }
 
-    var usePace: Bool { profile.direction == .gradual && byWeek }
+    var usePace: Bool { profile.direction == .gradual && method == .weekly }
     var rate: Double? {
         guard usePace, let value = Double(weeklyLoss.replacingOccurrences(of: ",", with: ".")),
               GoalEstimate.weeklyRange.contains(value) else { return nil }
@@ -65,21 +71,22 @@ struct GoalDraft: Equatable {
 
     static let limitInputHint = "请填整数。每日上限为 1 至 1100 千卡，启用占比限制时请填 1 至 100。"
 
-    /// A weekly preview can differ from the pre-filled field even after a previous
-    /// save. Explicitly offer both values instead of silently saving the old one.
-    func saveRequest(usingSuggestion: Bool) throws -> GoalSaveRequest {
-        let estimate = currentEstimate
-        let selected = try proposedProfile(useEstimate: usingSuggestion)
-        if !usingSuggestion, usePace, let estimate, estimate.calories != selected.calories,
-           selected.confirmed == profile.confirmed, selected.calories == profile.calories {
-            let suggestion = try proposedProfile(useEstimate: true)
-            return GoalSaveRequest(primary: suggestion, keepCurrent: selected, estimate: estimate)
-        }
-        return GoalSaveRequest(primary: selected, keepCurrent: nil, estimate: estimate)
+    var usesManualEnergy: Bool { method == .manual || (usePace && weeklyOverride) }
+
+    var previewCalories: Double? {
+        if !usesManualEnergy { return currentEstimate?.calories }
+        guard let value = Double(calories), (1...10000).contains(value) else { return nil }
+        return value
     }
 
-    /// Resolve all fields in a value copy. Cancelling must leave even the manual inputs intact.
-    func proposedProfile(useEstimate: Bool) throws -> PersonalGoals {
+    func updatedMacros() throws -> PersonalGoals {
+        guard profile.confirmed else { throw Issue("请先设置每日基础目标。") }
+        return try applyingNutrition(to: profile, energy: profile.calories, grams: Double(protein))
+    }
+
+    /// The preview and the confirmation use the same calculation mode. The alternate
+    /// choice applies the new plan while retaining the previously confirmed nutrition.
+    func saveRequest() throws -> GoalSaveRequest {
         guard !usePace || rate != nil else { throw Issue("期望每周减重请填写 0.05 至 1 千克。") }
         guard !usePace || deficit.valid else { throw Issue(Self.limitInputHint) }
         var next = profile
@@ -90,23 +97,20 @@ struct GoalDraft: Equatable {
             next.targetWeight = value
         } else { throw Issue("请核对目标体重或将其留空。") }
 
-        var energy = Double(calories)
-        var grams = Double(protein)
-        if useEstimate {
-            guard let result = currentEstimate else {
-                throw Issue("请核对年龄、身高、体重与目标。资料不完整或体重偏低时无法使用建议。")
-            }
-            energy = result.calories
-            if protein.isEmpty || !usePace { grams = result.protein }
-        } else if calories.isEmpty && protein.isEmpty && !manualMacros {
-            next.calories = 0
-            next.protein = 0
-            next.confirmed = false
-            next.customMacros = nil
-            return next
+        let estimate = currentEstimate
+        if !usesManualEnergy && estimate == nil {
+            throw Issue("请核对年龄、身高、体重与目标。资料不完整或体重偏低时无法使用建议。")
         }
+        let grams = !usesManualEnergy && protein.isEmpty ? estimate?.protein : Double(protein)
+        let selected = try applyingNutrition(to: next, energy: previewCalories, grams: grams)
+        let offerOriginal = usePace && !weeklyOverride && selected.calories != profile.calories
+        return GoalSaveRequest(primary: selected, keepCurrent: offerOriginal ? next : nil, estimate: estimate)
+    }
+
+    private func applyingNutrition(to base: PersonalGoals, energy: Double?, grams: Double?) throws -> PersonalGoals {
+        var next = base
         guard let energy, let grams, (1...10000).contains(energy), (1...1000).contains(grams) else {
-            throw Issue("请填写有效的热量与蛋白质目标。只保存饮食习惯时，请关闭自定义目标并留空这两项。")
+            throw Issue("请填写有效的每日热量和蛋白质目标。")
         }
         next.calories = energy
         next.protein = grams

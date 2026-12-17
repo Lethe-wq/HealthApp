@@ -61,7 +61,7 @@ struct CalorieReviewSection: View {
         } footer: {
             Text("周报仅校准基础目标，须手动确认。动态预算只调整当天的摄入目标。")
         }
-        .sheet(isPresented: $showSettings) { AppSettingsView() }
+        .sheet(isPresented: $showSettings) { GoalSheet() }
         .onChange(of: estimate?.calories) { _, _ in confirm = false }
     }
 

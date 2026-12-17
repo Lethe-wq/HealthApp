@@ -15,18 +15,25 @@ import Combine
     old.calories = 2450
     old.protein = 125
     old.confirmed = true
+    // Changing the calorie calculation must not undo an independently chosen protein goal.
+    var automatic = GoalDraft(old)
+    precondition(automatic.previewCalories == 2450)
+    automatic.method = .formula
+    let formula = try automatic.saveRequest()
+    precondition(formula.primary.calories == 2480)
+    precondition(formula.primary.protein == 125, "Recalculating energy replaced the saved protein target")
     try settings.save(old)
     var published = [Double]()
     let updates = settings.$profile.sink { published.append($0.calories) }
     defer { updates.cancel() }
 
     var draft = GoalDraft(settings.profile)
-    draft.byWeek = true
+    draft.method = .weekly
     draft.weeklyLoss = "0.7"
     draft.deficit.enabled = true
     draft.deficit.daily = "770"
     draft.deficit.usePercent = false
-    let request = try draft.saveRequest(usingSuggestion: false)
+    let request = try draft.saveRequest()
     precondition(request.primary.calories == 1989 && request.primary.weeklyLossKg == 0.7)
     precondition(request.needsCaution && request.keepCurrent?.calories == 2450)
     precondition(published == [2450] && settings.profile == old && draft.calories == "2450")
@@ -35,9 +42,8 @@ import Combine
     // Reopen the exact Build 10 state: weekly settings saved with the old energy field.
     try settings.save(request.keepCurrent!)
     let reopened = GoalDraft(AppSettings(defaults: defaults).profile)
-    let fromSave = try reopened.saveRequest(usingSuggestion: false)
-    let fromSuggestion = try reopened.saveRequest(usingSuggestion: true)
-    precondition(fromSave.primary == fromSuggestion.primary && fromSuggestion.keepCurrent == nil)
+    let fromSave = try reopened.saveRequest()
+    precondition(fromSave.keepCurrent?.calories == 2450 && reopened.previewCalories == 1989)
     precondition(fromSave.primary.calories == 1989 && fromSave.primary.protein == 125)
     precondition(fromSave.primary.customDeficitLimits == DeficitLimits(dailyKcal: 770, percent: nil))
     try settings.save(fromSave.primary)
@@ -47,24 +53,46 @@ import Combine
     let progress = IntakeProgress(800, target: settings.profile.calories)
     precondition(progress.remaining == 1189 && progress.target == 1989)
     var manual = GoalDraft(settings.profile)
+    manual.weeklyOverride = true
     manual.calories = "2050"
     manual.manualMacros = true
     manual.carbs = "210"
     manual.fat = "78"
-    let explicit = try manual.saveRequest(usingSuggestion: false)
+    let explicit = try manual.saveRequest()
     precondition(explicit.primary.calories == 2050 && explicit.keepCurrent == nil)
     precondition(explicit.primary.customMacros == MacroTargets(carbs: 210, fat: 78))
     try settings.save(explicit.primary)
     precondition(published.last == 2050)
+    // A user can reselect weekly estimation after typing a different manual value.
+    manual.weeklyOverride = false
+    precondition(manual.previewCalories == 1989)
+    let backToEstimate = try manual.saveRequest()
+    precondition(backToEstimate.primary.calories == 1989, "The hidden manual field overrode the preview")
+    precondition(backToEstimate.keepCurrent == nil)
+    var macros = GoalDraft(fromSave.keepCurrent!)
+    macros.protein = "135"
+    macros.calories = "2100" // An unrelated edit must not leak into a nutrient-only save.
+    let updatedMacros = try macros.updatedMacros()
+    precondition(updatedMacros.calories == 2450 && updatedMacros.protein == 135 && updatedMacros.weeklyLossKg == 0.7)
+    var diet = GoalDraft(updatedMacros)
+    diet.profile.allergies = "花生"
+    try settings.save(diet.profile)
+    var expected = updatedMacros
+    expected.allergies = "花生"
+    precondition(AppSettings(defaults: defaults).profile == expected)
+    try settings.save(explicit.primary)
     manual.deficit.daily = "0"
-    precondition((try? manual.saveRequest(usingSuggestion: true)) == nil && settings.calorieGoal == 2050)
+    precondition((try? manual.saveRequest()) == nil && settings.calorieGoal == 2050)
+    var empty = GoalDraft()
+    empty.method = .manual
+    precondition((try? empty.saveRequest()) == nil, "Clearing inputs should not disable goals")
     var first = draft
     first.profile.confirmed = false
     first.profile.calories = 0
     first.profile.protein = 0
     first.calories = ""
     first.protein = ""
-    let initial = try first.saveRequest(usingSuggestion: false)
+    let initial = try first.saveRequest()
     precondition(initial.primary.confirmed && initial.primary.calories == 1989 && initial.primary.protein == 112)
     precondition(initial.keepCurrent?.confirmed == false)
     print("首页目标更新、旧值保留、取消、手动值、营养目标与重启回读通过")

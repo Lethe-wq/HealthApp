@@ -38,6 +38,7 @@ private struct JournalView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var draft: MealDraft?
     @State private var settingsOpen = false
+    @State private var goalsOpen = false
     @State private var calendarOpen = false
     @State private var nextMealOpen = false
     @State private var nextDraft: MealDraft?
@@ -58,7 +59,7 @@ private struct JournalView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 21) {
                     dateStrip
-                    IntakeCard(totals: log.totals, mealCount: log.confirmed.count, day: day) { settingsOpen = true }
+                    IntakeCard(totals: log.totals, mealCount: log.confirmed.count, day: day) { goalsOpen = true }
                     JournalActions(start: { draft = MealDraft(day: day, start: $0) }, reuse: { copyOpen = true })
                     if isToday && !complete {
                         Button { nextMealOpen = true } label: {
@@ -84,6 +85,7 @@ private struct JournalView: View {
                     Button { settingsOpen = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("设置")
                 }
             }
+            .sheet(isPresented: $goalsOpen) { GoalSheet() }
             .sheet(isPresented: $settingsOpen) { AppSettingsView() }
             .sheet(isPresented: $calendarOpen) { calendarSheet }
             .sheet(isPresented: $nextMealOpen, onDismiss: {

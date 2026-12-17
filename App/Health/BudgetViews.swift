@@ -1,11 +1,38 @@
 import SwiftUI
 
-struct BudgetModeSection: View {
+struct BudgetSettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
     @State private var confirm = false
 
     var body: some View {
+        Form {
+            budgetMode
+            if settings.hasConfirmedGoals {
+                Section {
+                    LabeledContent("基础目标", value: "\(settings.calorieGoal.mealNumber(1)) 千卡")
+                    if settings.budgetMode == .dynamic {
+                        let budget = health.budget(for: .now, settings: settings)
+                        if let activity = budget.activity, let today = activity.today, let usual = activity.typicalSoFar {
+                            LabeledContent("今日活动能量", value: "\(today.mealNumber()) 千卡")
+                            LabeledContent("历史同时段均值", value: "\(usual.mealNumber()) 千卡")
+                        }
+                        LabeledContent("实际调整", value: "\(budget.adjustment.mealNumber(1)) 千卡")
+                        LabeledContent("今日预算", value: "\(budget.applied.calories.mealNumber(1)) 千卡")
+                        if let note = budget.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                }
+            } else {
+                NavigationLink("设置每日基础目标") { ProfileEditor(page: .goals, profile: settings.profile) }
+            }
+            if settings.budgetMode == .dynamic {
+                NavigationLink("Apple 健康") { HealthSettingsView() }
+            }
+        }
+        .navigationTitle("热量预算")
+    }
+
+    private var budgetMode: some View {
         Section {
             Picker("热量预算", selection: Binding(get: { settings.budgetMode }, set: { next in
                 if next == .dynamic { confirm = true }
@@ -21,17 +48,8 @@ struct BudgetModeSection: View {
             } message: {
                 Text("今天的摄入目标会随 Apple 健康的活动量上调或下调。只计算与平常同一时刻的差额，保留已确认的基础目标。设备佩戴和同步情况会影响估算。")
             }
-            if settings.budgetMode == .dynamic {
-                if settings.hasConfirmedGoals {
-                    let budget = health.budget(for: .now, settings: settings)
-                    LabeledContent("今日预算", value: "\(budget.applied.calories.mealNumber(1)) 千卡")
-                    if let note = budget.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
-                } else {
-                    Text("请先在下方设置并保存基础目标。").font(.footnote)
-                }
-            }
         } header: {
-            Text("热量预算")
+            Text("预算模式")
         } footer: {
             Text(settings.budgetMode == .fixed
                 ? "固定模式每天使用基础目标。动态模式根据 Apple 健康的活动能量调整今天的预算。切换模式单独保存。"

@@ -63,7 +63,7 @@ struct FoodJournalApp: App {
             if phase == .active { Task { await health.refresh() } }
         }
         .sheet(isPresented: $showSetup) {
-            AppSettingsView().environmentObject(settings).environmentObject(health).environment(favorites)
+            GoalSheet(firstLaunch: true).environmentObject(settings).environmentObject(health).environment(favorites)
         }
     }
 }

@@ -33,11 +33,11 @@ enum AIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .wrongProvider: "密钥与服务不匹配，请先选择对应的 AI 服务。"
-        case .openAIKey: "请在「今天 → 设置」选择 OpenAI，填写完整的 OpenAI API Key。"
+        case .openAIKey: "请在「今天 → 设置 → AI 服务」选择 OpenAI，填写完整的 OpenAI API Key。"
         case let .openAIRejected(http, quota): Self.openAIReason(http, quota: quota) + "（HTTP \(http)）"
         case .refused: "模型未能提供这次结果，请调整输入或手动记录。"
-        case .missingKey: "请先在设置中保存智谱 API Key。"
-        case .malformedKey: "密钥格式异常。请在「今天 → 设置」中重新粘贴完整的智谱标准 API Key，保留中间的英文句点，不要使用打码后的内容。"
+        case .missingKey: "请先在「设置 → AI 服务 → API Key」中保存智谱密钥。"
+        case .malformedKey: "密钥格式异常。请在「设置 → AI 服务 → API Key」中重新粘贴完整的智谱标准 API Key，保留中间的英文句点，不要使用打码后的内容。"
         case let .rejected(http, code):
             Self.reason(http: http, code: code) + "（HTTP \(http)" + (code.map { "，智谱 \($0)" } ?? "") + "）"
         case .invalidResponse: "AI 返回的内容不完整，请重试或手动记录。"
@@ -83,7 +83,7 @@ enum AIError: LocalizedError {
         }
     }
 
-    private static let authenticationHint = "智谱身份验证失败。请在「今天 → 设置」中重新粘贴完整的标准 API Key 并测试。"
+    private static let authenticationHint = "智谱身份验证失败。请在「设置 → AI 服务 → API Key」中重新粘贴完整的标准 API Key 并测试。"
 }
 
 struct AIResponse {
