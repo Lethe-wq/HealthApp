@@ -4,13 +4,15 @@ import Charts
 
 struct ReportSection: View {
     let window: TrendWindow
+    let openHealthAccess: () -> Void
     @EnvironmentObject private var settings: AppSettings
     @Query private var meals: [Meal]
     @Query private var marks: [CompleteDay]
     @State private var showingReport = false
 
-    init(window: TrendWindow) {
+    init(window: TrendWindow, openHealthAccess: @escaping () -> Void) {
         self.window = window
+        self.openHealthAccess = openHealthAccess
         let week = window.week
         let start = week.calendar.date(byAdding: .day, value: -89, to: week.today)!
         let end = week.calendar.date(byAdding: .day, value: 1, to: week.today)!
@@ -69,6 +71,7 @@ struct ReportSection: View {
             }.buttonStyle(.plain).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .sheet(isPresented: $showingReport) { ReportDetail(report: report) }
         }
+        MaintenanceComparisonSection(report: report, openHealthAccess: openHealthAccess)
         HistoryChart(week: week, totals: days, weights: window.snapshot.dailyWeights, marked: marked)
     }
 }
@@ -184,18 +187,13 @@ private struct ReportDetail: View {
     @EnvironmentObject private var health: HealthStore
     @Environment(\.dismiss) private var dismiss
     @State private var response: AIResponse?
+    @State private var review: WeeklyAdvice.Reply?
     @State private var problem: String?
     @State private var task: Task<Void, Never>?
-    @State private var confirm = false
 
-    private var input: String {
-        let p = settings.profile
-        return """
-        近七天（含今天）\(report.current.nutritionSummary)
-        此前七天\(report.prior.nutritionSummary)
-        \(p.confirmed ? "目标 \(p.calories) 千卡、蛋白质 \(p.protein) 克" : "没有设置目标")
-        \(health.aiSummary(for: settings.provider) ?? "")
-        """
+    private var advice: WeeklyAdvice {
+        WeeklyAdvice(report: report, profile: settings.profile,
+                     health: report.canCompareNutrition ? health.aiSummary(for: settings.provider) : nil)
     }
 
     var body: some View {
@@ -206,15 +204,17 @@ private struct ReportDetail: View {
                     Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 14) {
                         GridRow { Text("指标"); Text("近 7 天"); Text("此前"); Text("变化") }.foregroundStyle(.secondary)
                         row("完整日", Double(current.complete.count), Double(prior.complete.count))
-                        row("千卡", current.calories, prior.calories)
-                        row("蛋白质 g", current.protein, prior.protein)
+                        row("千卡", current.calories, prior.calories, compare: report.canCompareNutrition)
+                        row("蛋白质 g", current.protein, prior.protein, compare: report.canCompareNutrition)
                         row("体重 kg", current.weight, prior.weight, places: 2)
                         row("步数", current.steps, prior.steps)
                         row("训练次", current.workouts > 0 ? Double(current.workouts) : nil, prior.workouts > 0 ? Double(prior.workouts) : nil)
                     }.font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
                 } header: { Text("近七天（含今天）与此前七天") } footer: {
-                    Text("饮食只计算记录完整的日期。体重有 \(current.weighIns) / \(prior.weighIns) 个测量日，步数按可见日平均。训练合并已关联的本机与健康记录。— 表示没有可用记录。")
+                    Text("饮食只计算完整日，两期各满 5 个完整日后显示变化。体重有 \(current.weighIns) / \(prior.weighIns) 个测量日，步数按可见日平均。训练合并已关联的本机与健康记录。— 表示没有可用记录。")
                 }
+                MaintenanceComparisonSection(report: report)
+                CalorieReviewSection(report: report)
                 Section("核对完整日") {
                     ForEach((prior.days + current.days).reversed(), id: \.self) { date in
                         let period = current.days.contains(date) ? current : prior
@@ -227,48 +227,36 @@ private struct ReportDetail: View {
                     }
                     if current.logged.isEmpty && prior.logged.isEmpty { Text("请先在今天页确认餐食。") }
                 }
-                Section("目标复核") {
-                    if let estimate = report.reassessment(profile: settings.profile) {
-                        Text("用近七天均重和设置中的个人资料重新估算，参考目标为 \(estimate.calories.mealNumber()) 千卡／天。")
-                        if let calories = current.calories {
-                            Text("记录完整的日均摄入与参考值相差 \(abs(calories - estimate.calories).mealNumber()) 千卡。").foregroundStyle(.secondary)
-                        }
-                        Button("查看并确认热量目标") { confirm = true }
-                            .confirmationDialog("将每日热量设为 \(estimate.calories.mealNumber()) 千卡？", isPresented: $confirm, titleVisibility: .visible) {
-                                Button("确认更新") {
-                                    var updated = settings.profile
-                                    updated.calories = estimate.calories
-                                    if !updated.confirmed { updated.protein = estimate.protein }
-                                    updated.confirmed = true
-                                    do { try settings.save(updated) } catch { problem = error.localizedDescription }
-                                }
-                                Button("取消", role: .cancel) {}
-                            } message: {
-                                Text(settings.profile.confirmed ? "蛋白质目标保持不变。" : "同时设置蛋白质目标 \(estimate.protein.mealNumber()) 克。")
-                                Text(settings.profile.customMacros == nil ? "碳水和脂肪将随热量重新估算。" : "自定义碳水和脂肪目标保持不变。")
-                            }
-                    } else {
-                        Text("请在设置中补全可用于估算的成人资料，并在两个七天时段各积累至少 5 个完整记录日、3 个体重测量日。资料不足时保留原目标。").font(.subheadline)
-                    }
-                }
                 Section {
-                    if let response {
-                        Text(response.message).textSelection(.enabled)
-                        AIResponseButton(response: response)
+                    if let review {
+                        reviewRow("记录覆盖", advice.coverage)
+                        reviewRow("饮食变化", advice.comparison)
+                        reviewRow("关键发现", review.finding)
+                        reviewRow("下周行动", review.action)
                     }
+                    if let response { AIResponseButton(response: response) }
                     if let problem { Text(problem).foregroundStyle(.secondary) }
                     if task != nil { ProgressView("正在生成周总结…") }
                     Button("生成 AI 周总结", systemImage: "sparkles") { generate() }
                         .disabled(task != nil || current.logged.isEmpty)
-                    DisclosureGroup("查看发给\(settings.provider.rawValue)的统计") { Text(input).font(.footnote) }
+                    DisclosureGroup("查看发给\(settings.provider.rawValue)的统计") { Text(advice.prompt.input).font(.footnote) }
                 } header: { Text("本周回顾") } footer: {
-                    Text("仅发送两周饮食统计和营养目标。已允许分享健康摘要时，附加近七天健康摘要。不会自动修改目标。")
+                    Text(report.canCompareNutrition
+                         ? "发送两周饮食统计和营养目标。仅在已允许时附加近七天健康摘要。不会自动修改目标。"
+                         : "两个时段各需至少 5 个完整日才能生成饮食对比。本次只发送记录天数，不附加摄入均值、目标或健康摘要。")
                 }
             }.navigationTitle("减脂周报").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { dismiss() } }
                 .onChange(of: settings.model) { _, _ in clear() }
-                .onChange(of: input) { _, _ in clear() }
+                .onChange(of: advice.prompt.input) { _, _ in clear() }
                 .onDisappear { clear() }
+        }
+    }
+
+    private func reviewRow(_ label: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.subheadline.bold())
+            Text(text).font(.subheadline).textSelection(.enabled)
         }
     }
 
@@ -277,12 +265,12 @@ private struct ReportDetail: View {
         catch { problem = "完整日标记未保存。\(error.localizedDescription)" }
     }
 
-    private func row(_ name: String, _ now: Double?, _ before: Double?, places: Int = 0) -> some View {
+    private func row(_ name: String, _ now: Double?, _ before: Double?, places: Int = 0, compare: Bool = true) -> some View {
         GridRow {
             Text(name).gridColumnAlignment(.leading)
             Text(now?.mealNumber(places) ?? "—").bold()
             Text(before?.mealNumber(places) ?? "—")
-            if let now, let before {
+            if compare, let now, let before {
                 Text((now > before ? "+" : "") + (now - before).mealNumber(places))
             } else { Text("—") }
         }
@@ -293,18 +281,21 @@ private struct ReportDetail: View {
         task = nil
         problem = nil
         response = nil
+        review = nil
     }
 
     private func generate() {
         clear()
         let model = settings.model
-        let prompt = "用中文写一段简短饮食周报和一个下周可执行的记录建议。区分完整和部分记录，缺失不等于零。不做诊断，不调整热量、不建议节食或补偿运动。不输出 Markdown。\n" + input
+        let prompt = advice.prompt
         task = Task {
             do {
                 let reply = try await AIClient.complete(prompt: prompt, model: model)
-                _ = try reply.content
                 try Task.checkCancellation()
-                response = reply
+                if advice.prompt.input == prompt.input && settings.model == model {
+                    response = reply
+                    review = try WeeklyAdvice.decode(reply.content)
+                }
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
             if !Task.isCancelled { task = nil }
         }

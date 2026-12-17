@@ -1,7 +1,8 @@
 import Foundation
 
 enum HealthMetric: String, CaseIterable, Identifiable {
-    case steps, energy, workouts, weight, bmi, bodyFat, leanMass, waist, height
+    case steps, energy, restingEnergy, workouts, weight, bmi, bodyFat, leanMass, waist, height
+    static let energyMetrics: Set<HealthMetric> = [.restingEnergy, .energy]
     static let bodyMetrics: [HealthMetric] = [.bmi, .bodyFat, .leanMass, .waist, .height]
     var id: Self { self }
 
@@ -9,6 +10,7 @@ enum HealthMetric: String, CaseIterable, Identifiable {
         switch self {
         case .steps: "步数"
         case .energy: "活动能量"
+        case .restingEnergy: "静息能量"
         case .workouts: "体能训练"
         case .weight: "体重"
         case .bmi: "身体质量指数（BMI）"
@@ -26,7 +28,7 @@ enum HealthMetric: String, CaseIterable, Identifiable {
         case .leanMass, .weight: " 千克"
         case .waist, .height: " 厘米"
         case .steps: " 步"
-        case .energy: " 千卡"
+        case .energy, .restingEnergy: " 千卡"
         case .workouts: " 次"
         }
     }
@@ -184,10 +186,45 @@ struct HealthWeek {
     }
 }
 
+/// Average both components over exactly the same local dates. Today is still accruing.
+struct HealthEnergyAverage {
+    static let windowDays = 14
+    let resting: Double
+    let active: Double
+    let recentDays: Int
+    let previousDays: Int
+
+    var days: Int { recentDays + previousDays }
+    var total: Double { resting + active }
+    var hasCoverage: Bool { min(recentDays, previousDays) >= 5 }
+
+    init?(snapshot: HealthSnapshot, through week: HealthWeek) {
+        guard snapshot.readableTypes(in: HealthMetric.energyMetrics) == HealthMetric.energyMetrics,
+              snapshot.week.today == week.today else { return nil }
+        var basal = 0.0, activity = 0.0
+        var recent = 0, previous = 0
+        for offset in 1...Self.windowDays {
+            guard let day = week.calendar.date(byAdding: .day, value: -offset, to: week.today),
+                  let rest = snapshot.restingEnergy[day], rest.isFinite, rest > 0,
+                  let active = snapshot.energy[day], active.isFinite, active >= 0 else { continue }
+            basal += rest
+            activity += active
+            if offset <= 7 { recent += 1 } else { previous += 1 }
+        }
+        let count = Double(recent + previous)
+        guard count > 0, (basal + activity).isFinite else { return nil }
+        resting = basal / count
+        active = activity / count
+        recentDays = recent
+        previousDays = previous
+    }
+}
+
 struct HealthSnapshot {
     let week: HealthWeek
     var steps: [Date: Double] = [:]
     var energy: [Date: Double] = [:]
+    var restingEnergy: [Date: Double] = [:]
     var workouts: [HealthWorkout] = []
     var weights: [WeightReading] = []
     var bodyReadings: [HealthMetric: [BodyReading]] = [:]
@@ -205,6 +242,7 @@ struct HealthSnapshot {
             switch metric {
             case .steps: steps.isEmpty
             case .energy: energy.isEmpty
+            case .restingEnergy: restingEnergy.isEmpty
             case .workouts: workouts.isEmpty
             case .weight: weights.isEmpty
             case .bmi, .bodyFat, .leanMass, .waist, .height:

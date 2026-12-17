@@ -1,6 +1,11 @@
 import SwiftUI
 import SwiftData
 
+private struct BudgetRefresh: Equatable {
+    let enabled: Bool
+    let snapshotTime: Date
+}
+
 @main
 struct FoodJournalApp: App {
     @StateObject private var settings = AppSettings()
@@ -34,7 +39,10 @@ struct FoodJournalApp: App {
     }
 
     private var journal: some View {
-        TabView {
+        let budget = BudgetRefresh(enabled: phase == .active && settings.budgetMode == .dynamic &&
+            settings.hasConfirmedGoals && !health.isLoading && !health.isRequesting,
+            snapshotTime: health.snapshot.week.now)
+        return TabView {
             TodayView().tabItem { Label("今天", systemImage: "fork.knife") }
             WorkoutView().tabItem { Label("训练", systemImage: "dumbbell") }
             TrendsView().tabItem { Label("趋势", systemImage: "chart.xyaxis.line") }
@@ -43,6 +51,7 @@ struct FoodJournalApp: App {
         .environmentObject(settings)
         .environmentObject(health)
         .environment(favorites)
+        .task(id: budget) { await health.monitorBudget(enabled: budget.enabled) }
         .task {
             if !didOfferSetup { didOfferSetup = true; showSetup = true }
         }
@@ -50,11 +59,11 @@ struct FoodJournalApp: App {
             if phase == .active { await health.becomeActive() }
             else { health.invalidate() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             if phase == .active { Task { await health.refresh() } }
         }
         .sheet(isPresented: $showSetup) {
-            AppSettingsView().environmentObject(settings).environment(favorites)
+            AppSettingsView().environmentObject(settings).environmentObject(health).environment(favorites)
         }
     }
 }

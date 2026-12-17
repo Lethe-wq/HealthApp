@@ -1,7 +1,40 @@
 import Foundation
 import Combine
 
-struct PersonalGoals: Codable {
+enum BudgetMode: String {
+    case fixed, dynamic
+}
+
+struct DeficitDraft: Equatable {
+    var enabled: Bool
+    var daily: String
+    var usePercent: Bool
+    var percent: String
+
+    init(_ custom: DeficitLimits? = nil) {
+        enabled = custom != nil
+        let limits = custom ?? .standard
+        daily = String(limits.dailyKcal)
+        usePercent = limits.percent != nil
+        percent = (limits.percent ?? DeficitLimits.standard.percent).map(String.init) ?? ""
+    }
+
+    var limits: DeficitLimits? {
+        guard enabled, let kcal = Int(daily) else { return nil }
+        let ratio = usePercent ? Int(percent) : nil
+        guard !usePercent || ratio != nil else { return nil }
+        let result = DeficitLimits(dailyKcal: kcal, percent: ratio)
+        return result.valid ? result : nil
+    }
+
+    var valid: Bool { !enabled || limits != nil }
+}
+
+private struct InvalidWeeklySettings: LocalizedError {
+    var errorDescription: String? { "请核对期望每周减重和自定义热量缺口上限。" }
+}
+
+struct PersonalGoals: Codable, Equatable {
     var age = ""
     var height = ""
     var weight = ""
@@ -15,6 +48,26 @@ struct PersonalGoals: Codable {
     var confirmed = false
     var targetWeight: Double?
     var customMacros: MacroTargets?
+    // Absent in older saved profiles. Nil retains the original 10% deficit.
+    var weeklyLossKg: Double?
+    // Old profiles and users who keep the standard caps omit this field.
+    var customDeficitLimits: DeficitLimits?
+
+    var usesWeeklyGoal: Bool { direction == .gradual && weeklyLossKg != nil }
+    var validWeeklySettings: Bool {
+        guard let rate = weeklyLossKg else { return customDeficitLimits == nil }
+        return direction == .gradual && GoalEstimate.weeklyRange.contains(rate) &&
+            (customDeficitLimits?.valid ?? true)
+    }
+
+    func applying(_ estimate: GoalEstimate) -> Self? {
+        var next = self
+        next.calories = estimate.calories
+        if !confirmed { next.protein = estimate.protein }
+        next.confirmed = true
+        guard (1...10000).contains(next.calories), next.macroTargets != nil else { return nil }
+        return next
+    }
 
     var macroTargets: MacroTargets? {
         guard confirmed else { return nil }
@@ -25,6 +78,13 @@ struct PersonalGoals: Codable {
 @MainActor
 final class AppSettings: ObservableObject {
     @Published private(set) var profile: PersonalGoals
+    // Device-local opt-in. A restored profile must not enable HealthKit adjustments.
+    @Published private(set) var budgetMode: BudgetMode
+
+    func selectBudget(_ mode: BudgetMode) {
+        defaults.set(mode.rawValue, forKey: "calorieBudgetMode")
+        budgetMode = mode
+    }
     @Published var model: String {
         didSet {
             defaults.set(model, forKey: "visionModel")
@@ -43,6 +103,7 @@ final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        budgetMode = BudgetMode(rawValue: defaults.string(forKey: "calorieBudgetMode") ?? "") ?? .fixed
         corrections = defaults.data(forKey: "portionCorrections")
             .flatMap { try? JSONDecoder().decode([PortionCorrection].self, from: $0) } ?? []
         profile = defaults.data(forKey: "personalGoals")
@@ -84,6 +145,7 @@ final class AppSettings: ObservableObject {
     }
 
     func save(_ updated: PersonalGoals) throws {
+        guard updated.validWeeklySettings else { throw InvalidWeeklySettings() }
         let data = try JSONEncoder().encode(updated)
         defaults.set(data, forKey: "personalGoals")
         profile = updated

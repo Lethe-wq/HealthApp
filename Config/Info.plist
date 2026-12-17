@@ -12,7 +12,7 @@
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>NSCameraUsageDescription</key><string>拍摄餐食或营养标签，以便确认并记录实际摄入。</string>
-<key>NSHealthShareUsageDescription</key><string>按你的选择读取体重、BMI、体脂率、去脂体重、腰围、身高、步数、活动能量和训练，用于展示趋势及关联训练记录。</string>
+<key>NSHealthShareUsageDescription</key><string>按你的选择读取静息能量、活动能量和体重，在本机估算维持热量。启用动态预算时会比较今天和近 14 天的活动能量。可选读取 BMI、体脂率、去脂体重、腰围、身高、步数和训练，用于展示趋势及关联训练记录。</string>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>UILaunchScreen</key><dict/>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

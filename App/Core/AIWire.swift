@@ -129,11 +129,11 @@ enum AIWire {
         return key
     }
 
-    static func request(prompt: String, image: Data?, model: String, key: String) throws -> URLRequest {
+    static func request(prompt: AIPrompt, image: Data?, model: String, key: String) throws -> URLRequest {
         guard let provider = AIProvider.provider(for: model) else { throw AIError.unsupportedModel }
         let key = try normalizedKey(key, for: provider)
         let openAI = provider == .openAI
-        var content: [[String: Any]] = [["type": openAI ? "input_text" : "text", "text": prompt]]
+        var content: [[String: Any]] = [["type": openAI ? "input_text" : "text", "text": prompt.input]]
         if let image {
             let type: String
             if image.starts(with: [0xff, 0xd8, 0xff]) { type = "jpeg" }
@@ -148,8 +148,19 @@ enum AIWire {
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var payload: [String: Any] = ["model": model, "stream": false]
-        payload[openAI ? "input" : "messages"] = [["role": "user", "content": content]]
-        if openAI { payload["store"] = false }
+        let user: [String: Any] = ["role": "user", "content": content]
+        if openAI {
+            payload["store"] = false
+            payload["instructions"] = prompt.instructions
+            payload["input"] = [user]
+            payload["text"] = ["format": [
+                "type": "json_schema", "name": prompt.output.rawValue,
+                "strict": true, "schema": prompt.output.schema
+            ] as [String: Any]]
+        } else {
+            payload["messages"] = [["role": "system", "content": prompt.instructions], user]
+            payload["response_format"] = ["type": "json_object"]
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         return request
     }

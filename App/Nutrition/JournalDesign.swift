@@ -15,18 +15,21 @@ enum JournalStyle {
 struct IntakeCard: View {
     let totals: MealTotals
     let mealCount: Int
-    let profile: PersonalGoals
+    let day: Date
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var health: HealthStore
     let openSettings: () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var goal: Bool { profile.confirmed && profile.calories > 0 }
-    private var gap: Double { profile.calories - totals.energy }
-    private var progress: Double { goal ? min(1, totals.energy / profile.calories) : 0 }
-    private var accent: Color { goal && gap < 0 ? JournalStyle.apricot : JournalStyle.mint }
-
     var body: some View {
+        let budget = health.budget(for: day, settings: settings)
+        let profile = budget.applied
+        let goal = profile.confirmed && profile.calories > 0
+        let gap = profile.calories - totals.energy
+        let progress = goal ? min(1, totals.energy / profile.calories) : 0
+        let accent = goal && gap < 0 ? JournalStyle.apricot : JournalStyle.mint
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -36,8 +39,10 @@ struct IntakeCard: View {
                         .font(.system(size: 52, weight: .semibold, design: .rounded))
                         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.52)
                     if goal {
-                        Text("已摄入 \(totals.energy.mealNumber()) / \(profile.calories.mealNumber())")
-                            .font(.footnote).monospacedDigit()
+                        Text("\(budget.dynamic ? "今日预算" : "每日目标") \(profile.calories.mealNumber(1)) 千卡")
+                            .font(.subheadline.bold()).monospacedDigit()
+                        Text("已摄入 \(totals.energy.mealNumber()) 千卡")
+                            .font(.footnote).monospacedDigit().foregroundStyle(.white.opacity(0.85))
                     } else {
                         Button("设置每日目标", systemImage: "arrow.up.right", action: openSettings)
                             .font(.footnote.bold()).foregroundStyle(accent)
@@ -58,6 +63,7 @@ struct IntakeCard: View {
                     }.frame(width: 84, height: 84).padding(5)
                 }
             }
+            if budget.dynamic && goal { BudgetDetails(budget: budget) }
             if totals.hasRange {
                 Text("按份量估算约 \(totals.low.mealNumber())–\(totals.high.mealNumber()) 千卡").font(.caption)
             }

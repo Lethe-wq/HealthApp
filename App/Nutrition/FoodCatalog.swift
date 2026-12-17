@@ -145,7 +145,7 @@ enum FoodCatalog {
         return CatalogFood(.everyday, item, aliases: aliases, link: "https://nlc.chinanutri.cn/fq/foodinfo/\(id).html")
     }
 
-    private static let chinese = [
+    static let chinese = [
         cn(272, "馒头", 947, 7, 47, 1.1, "早餐 主食"),
         cn(1339, "包子（猪肉馅）", 965, 7.3, 28.6, 10, "肉包 猪肉包 早餐"),
         cn(1573, "包子（三鲜馅）", 939, 7.4, 29.1, 8.6, "三鲜包 早餐"),

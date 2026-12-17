@@ -8,6 +8,7 @@ final class HealthStore: ObservableObject {
 
     @Published private(set) var selected: Set<HealthMetric>
     @Published private(set) var snapshot = HealthSnapshot()
+    @Published private(set) var budgetActivity: ActivityRead = .waiting
     @Published private(set) var isLoading = false
     @Published private(set) var isRequesting = false
     @Published private(set) var message: String?
@@ -35,6 +36,7 @@ final class HealthStore: ObservableObject {
     private func clearSnapshot() {
         generation = UUID()
         snapshot = HealthSnapshot()
+        budgetActivity = .waiting
         isLoading = false
         message = nil
     }
@@ -67,6 +69,49 @@ final class HealthStore: ObservableObject {
         await refresh()
     }
 
+    func budget(for day: Date, settings: AppSettings) -> DailyBudget {
+        DailyBudget(base: settings.profile, mode: settings.budgetMode, day: day,
+                    snapshot: snapshot, selected: selected, read: available ? budgetActivity : .failed)
+    }
+
+    /// Owned by a foreground SwiftUI task. A mode switch, refresh, permission change
+    /// or background transition invalidates in-flight results.
+    func monitorBudget(enabled: Bool) async {
+        guard !Task.isCancelled else { return }
+        budgetActivity = .waiting
+        guard enabled, available, isForeground, selected.contains(.energy),
+              snapshot.readableTypes(in: selected).contains(.energy) else { return }
+        let token = generation
+        while !Task.isCancelled && token == generation && isForeground {
+            let result: ActivityRead
+            do {
+                result = .ready(try await activityComparison(week: HealthWeek()))
+            } catch {
+                result = .failed
+            }
+            guard !Task.isCancelled, token == generation, isForeground else { return }
+            budgetActivity = result
+            do { try await Task.sleep(for: .seconds(300)) } catch { return }
+        }
+    }
+
+    private func activityComparison(week: HealthWeek) async throws -> ActivityComparison {
+        let start = week.calendar.date(byAdding: .day, value: -HealthEnergyAverage.windowDays, to: week.today)!
+        let window = HKQuery.predicateForSamples(withStart: start, end: week.now, options: [])
+        let query = HKStatisticsCollectionQueryDescriptor(
+            predicate: .quantitySample(type: HKQuantityType(.activeEnergyBurned), predicate: window),
+            options: .cumulativeSum, anchorDate: week.today, intervalComponents: DateComponents(minute: 15)
+        )
+        let collection = try await query.result(for: store)
+        var comparison = ActivityComparison(week: week)
+        collection.enumerateStatistics(from: start, to: week.now) { interval, _ in
+            guard let sum = interval.sumQuantity() else { return }
+            comparison.add(start: interval.startDate, end: interval.endDate,
+                           kcal: sum.doubleValue(for: .kilocalorie()))
+        }
+        return comparison
+    }
+
     private func refresh(requestError: String?) async {
         clearSnapshot()
         guard available, !selected.isEmpty, !isRequesting else { return }
@@ -89,6 +134,8 @@ final class HealthStore: ObservableObject {
                     next.steps = try await totals(.stepCount, unit: .count(), week: next.week)
                 case .energy:
                     next.energy = try await totals(.activeEnergyBurned, unit: .kilocalorie(), week: next.week)
+                case .restingEnergy:
+                    next.restingEnergy = try await totals(.basalEnergyBurned, unit: .kilocalorie(), week: next.week)
                 case .weight:
                     next.weights = try await weights(week: next.week)
                 case .workouts:
@@ -128,7 +175,9 @@ final class HealthStore: ObservableObject {
 
     private func totals(_ identifier: HKQuantityTypeIdentifier, unit: HKUnit, week: HealthWeek) async throws -> [Date: Double] {
         let type = HKQuantityType(identifier)
-        let start = week.calendar.date(byAdding: .day, value: -7, to: week.firstDay)!
+        // Energy comparisons need 14 *past* days in addition to today's live chart.
+        let oldest = identifier == .stepCount ? -13 : -HealthEnergyAverage.windowDays
+        let start = week.calendar.date(byAdding: .day, value: oldest, to: week.today)!
         let window = HKQuery.predicateForSamples(withStart: start, end: week.now, options: [])
         let query = HKStatisticsCollectionQueryDescriptor(
             predicate: .quantitySample(type: type, predicate: window),
@@ -136,7 +185,7 @@ final class HealthStore: ObservableObject {
         )
         let collection = try await query.result(for: store)
         var result: [Date: Double] = [:]
-        for offset in -13...0 {
+        for offset in oldest...0 {
             guard let day = week.calendar.date(byAdding: .day, value: offset, to: week.today) else { continue }
             if let value = collection.statistics(for: day)?.sumQuantity()?.doubleValue(for: unit),
                value.isFinite, value >= 0 {
@@ -196,6 +245,7 @@ private extension HealthMetric {
         switch self {
         case .steps: HKQuantityType(.stepCount)
         case .energy: HKQuantityType(.activeEnergyBurned)
+        case .restingEnergy: HKQuantityType(.basalEnergyBurned)
         case .workouts: HKObjectType.workoutType()
         case .weight: HKQuantityType(.bodyMass)
         case .bmi: HKQuantityType(.bodyMassIndex)

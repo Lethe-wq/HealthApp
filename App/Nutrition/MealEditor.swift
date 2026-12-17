@@ -207,7 +207,8 @@ struct MealEditor: View {
                 .lineLimit(2...6)
             Button { analyze() } label: {
                 Label(draft.portions.isEmpty ? (draft.photo == nil ? "用文字记餐" : "识别餐照") : "用 AI 修正这餐", systemImage: "sparkles")
-            }.disabled(draft.photo == nil && instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled((draft.photo == nil || !draft.portions.isEmpty) &&
+                       instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
             photoMenu("添加餐照", icon: "camera", mode: .meal)
             TextField("本机备注（不发送）", text: $draft.note, axis: .vertical)
@@ -215,7 +216,7 @@ struct MealEditor: View {
                 Button("复制备注到 AI 输入框") { instruction = draft.note }
             }
         } header: { Text("AI 记餐") } footer: {
-            Text("例如“两碗米饭、150 克鸡胸肉”。已有食物可说“米饭只吃一半”。发送给\(settings.provider.rawValue)的内容包括文字、已选餐照和当前餐的食物名称及份量。")
+            Text("例如“两碗米饭、150 克鸡胸肉”。已有食物时请说明要改哪项，例如“米饭只吃一半”。发送给\(settings.provider.rawValue)的内容包括文字、已选餐照和当前餐的食物名称及份量。")
         }
     }
 
@@ -343,7 +344,14 @@ struct MealEditor: View {
             let response = try await AIClient.complete(prompt: prompt, image: photo, model: settings.model)
             try Task.checkCancellation()
             recognitionResponse = response
-            estimates = try MealEstimate.revised(response.content, existing: draft.portions)
+            let updated = try MealEstimate.revised(response.content, existing: draft.portions)
+            guard updated != draft.portions else {
+                message = updated.isEmpty
+                    ? "没能确认食物或你吃下的份量。请补充菜名、个人份量，或从食材库手动添加。"
+                    : "这餐没有改动。请明确写出要改的食物和份量，同名食物可注明第几项。"
+                return
+            }
+            estimates = updated
             accepted = []
             showEstimates = true
         }

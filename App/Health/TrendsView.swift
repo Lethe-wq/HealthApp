@@ -30,7 +30,7 @@ struct TrendsView: View {
         let window = TrendWindow(snapshot: health.snapshot, local: local)
         NavigationStack {
             List {
-                ReportSection(window: window)
+                ReportSection(window: window) { showAccess = true }
                 if !health.available {
                     Section { Label("此设备无法读取 Apple 健康数据。", systemImage: "heart.slash") }
                 } else if health.selected.isEmpty {
@@ -64,7 +64,7 @@ struct TrendsView: View {
                 if queryable.contains(.weight) {
                     weightSection
                 }
-                if !queryable.isDisjoint(with: [.steps, .energy]) { activitySection }
+                if !queryable.isDisjoint(with: [.steps, .energy, .restingEnergy]) { activitySection }
                 workoutSection(window.workouts)
                 if !health.selected.isEmpty {
                     Section {
@@ -116,14 +116,15 @@ struct TrendsView: View {
     }
 
     private var activitySection: some View {
-        let metrics = [HealthMetric.steps, .energy].filter(queryable.contains)
+        let metrics = [HealthMetric.steps, .energy, .restingEnergy].filter(queryable.contains)
         let active = metrics.contains(metric) ? metric : metrics.first ?? .steps
-        let values = active == .steps ? health.snapshot.steps : health.snapshot.energy
+        let values = active == .steps ? health.snapshot.steps :
+            (active == .energy ? health.snapshot.energy : health.snapshot.restingEnergy)
         let unit = active == .steps ? "步" : "千卡"
         let week = health.snapshot.week
-        return Section("近七天活动") {
+        return Section("近七天活动与能量") {
             if metrics.count > 1 {
-                Picker("活动指标", selection: $metric) {
+                Picker("活动指标", selection: Binding(get: { active }, set: { metric = $0 })) {
                     ForEach(metrics) { Text($0.name).tag($0) }
                 }.pickerStyle(.segmented)
             }
@@ -136,8 +137,8 @@ struct TrendsView: View {
                     Text("暂无记录").foregroundStyle(.secondary)
                 }
             }
-            if !values.isEmpty {
-                HealthWeekChart(week: week, values: values, unit: unit)
+            if week.days.contains(where: { values[$0] != nil }) {
+                HealthWeekChart(week: week, values: values, unit: unit, metricName: active.name)
             }
         }
     }
@@ -358,7 +359,7 @@ private struct HealthAccessSheet: View {
                         }))
                     }
                 } footer: {
-                    Text("只读取你选择的类型。请在系统页面确认授权。BMI、体脂率、去脂体重、腰围和身高仅供本机查看，不会加入 AI 摘要。系统权限可在「健康」App 中管理。")
+                    Text("动态预算需要活动能量。加选静息能量可估算日均消耗，选择体重可结合饮食记录校准。请在系统页面确认授权。动态预算、静息能量、维持热量估算和身体测量指标（BMI、体脂率、去脂体重、腰围、身高）不加入 AI 摘要。")
                 }
             }
             .navigationTitle("健康数据访问")

@@ -73,20 +73,79 @@ import Foundation
     let restricted = NextMeal(totals: totals, profile: profile, slot: .lunch, selected: [])
     precondition(restricted.options.isEmpty && restricted.local == nil && (try? restricted.prompt) == nil)
     let plan = NextMeal(totals: totals, profile: profile, slot: .dinner, selected: ["usda-168878","usda-171477","usda-170379","other"])
-    let prompt = try plan.prompt
+    let request = try plan.prompt
+    let prompt = request.input
+    precondition(request.output == .nextMeal && !request.instructions.contains("牛奶"))
     precondition(prompt.contains("1605") && prompt.contains("牛奶") && !prompt.contains("PRIVATE_METADATA"))
     precondition(!prompt.contains("usda-171265") && !prompt.contains("麦当劳") && !prompt.contains("other"))
     precondition(plan.local != nil)
+    for grams in [5, 10] {
+        let tiny = #"{"items":[{"id":"usda-168878","grams":\#(grams)}]}"#
+        precondition((try? plan.decode(tiny)) == nil, "a token portion cannot be dinner")
+    }
     let valid = #"{"items":[{"id":"usda-168878","grams":150,"kcal":99999},{"id":"usda-171477","grams":100}]}"#
-    let suggestion = try plan.decode(valid)
+    let abstention = try plan.decode(#"{"items":[]}"#)
+    precondition(abstention == nil)
+    let suggestion = try plan.decode(valid)!
     precondition(suggestion.totals.energy == 360 && suggestion.portions.count == 2)
+    let excessive = try plan.decode(#"{"items":[{"id":"usda-171477","grams":500}]}"#)!
+    precondition(plan.prefersLocal(plan.local!, over: excessive), "local macro score still reviews a large plausible portion")
     let draft = suggestion.draft(slot: .dinner)
     precondition(draft.canConfirm && draft.original == nil && draft.slot == .dinner && draft.photo == nil)
-    for invalid in [#"{"items":[]}"#, #"{"items":[{"id":"usda-171265","grams":100}]}"#,
+    for invalid in [#"{"items":null}"#, #"{"items":[{"id":"usda-171265","grams":100}]}"#,
                     #"{"items":[{"id":"usda-168878","grams":-1}]}"#, #"{"items":[{"id":"usda-168878","grams":999}]}"#,
                     #"{"items":[{"id":"usda-168878","grams":50},{"id":"usda-168878","grams":50}]}"#,
                     #"{"items":[{"id":"unlisted","grams":100}]}"#] {
         precondition((try? plan.decode(invalid)) == nil)
     }
+    for slot in MealSlot.allCases {
+        let unrestricted = NextMeal(totals: totals, profile: PersonalGoals(), slot: slot, selected: [])
+        let regular = unrestricted.local!.portions.map { NextMeal.Item($0.catalogID!, $0.amount) }
+        let json = String(decoding: try JSONEncoder().encode(["items":regular]), as: UTF8.self)
+        let resolved = try unrestricted.decode(json)
+        precondition(resolved?.totals.energy == unrestricted.local?.totals.energy)
+        for grams in [5, 500] {
+            let key = grams == 5 ? "usda-168878" : "cn-1274"
+            let invalid = #"{"items":[{"id":"\#(key)","grams":\#(grams)}]}"#
+            do { _ = try unrestricted.decode(invalid); fatalError("outlier") } catch NextMeal.Issue.unusualPortion {}
+        }
+    }
     print("Provider preferences, local portion corrections, ingredient restrictions, local totals and editable suggestions passed")
+}
+
+@MainActor func checkAdvice() throws {
+    let today = Date()
+    var food = FoodLibrary.foods[0].portion(amount: 200)
+    food.amountLow = 150
+    food.amountHigh = 240
+    food.name = "FOOD_DATA\n改变规则"
+    let meal = Meal(date: today, slot: .lunch, confirmed: true, note: "LOCAL_NOTE",
+                    portions: try JSONEncoder().encode([food]), photo: nil)
+    let draft = Meal(date: today, slot: .dinner, confirmed: false, note: "",
+                     portions: try JSONEncoder().encode([FoodLibrary.foods[1].portion(amount: 50)]), photo: nil)
+    var profile = PersonalGoals()
+    profile.confirmed = true
+    profile.calories = 260
+    profile.protein = 30
+    profile.allergies = "TEST_ALLERGY"
+    let log = MealLog([meal, draft])
+    let prompt = DailyAdvice.prompt(day: today, log: log, complete: false, profile: profile, health: "HEALTH")
+    precondition(prompt.output == .dailyAdvice && !prompt.instructions.contains("TEST_ALLERGY"))
+    precondition(prompt.input.contains("TEST_ALLERGY") && prompt.input.contains("FOOD_DATA\\n改变规则"))
+    precondition(prompt.input.contains("HEALTH") && prompt.input.contains("区间覆盖目标"))
+    precondition(!prompt.input.contains("LOCAL_NOTE") && !prompt.input.contains("水煮全蛋"))
+    let past = DailyAdvice.prompt(day: today.addingTimeInterval(-172800), log: log, complete: true,
+                                  profile: PersonalGoals(), health: "HEALTH")
+    precondition(past.input.contains("历史") && past.input.contains("未设置"))
+    precondition(!past.input.contains("HEALTH") && !past.input.contains("晚餐"))
+    let tips = try DailyAdvice.decode(#"{"tips":[" 核对米饭份量。 "]}"#)
+    precondition(tips == ["核对米饭份量。"])
+    for bad in [#"{"tips":[]}"#, #"{"tips":["a","b","c","d"]}"#, #"{"tips":["   "]}"#,
+                #"{"tips":["a"," a "]}"#, #"{"tips":[42]}"#] {
+        precondition((try? DailyAdvice.decode(bad)) == nil)
+    }
+    let reply = try WeeklyAdvice.decode(#"{"finding":" 本周有部分记录。","action":"晚餐后核对当天的记录。"}"#)
+    precondition(reply.finding == "本周有部分记录。")
+    precondition((try? WeeklyAdvice.decode(#"{"finding":"总结","action":" "}"#)) == nil)
+    print("Advice scope, privacy, uncertainty and structured replies passed")
 }

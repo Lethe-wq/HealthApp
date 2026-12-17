@@ -144,7 +144,7 @@ func checkWorkoutCutoff() {
     let added = try MealEstimate.revised(raw, existing: revised)
     precondition(added.count == 3 && added[0] == revised[0] && added[1] == egg)
     precondition((try? MealEstimate.revised(raw, existing: added)) == nil)
-    precondition(MealEstimate.prompt(correction: "一碗饭", hasPhoto: false).contains("按文字描述"))
+    precondition(MealEstimate.prompt(correction: "一碗饭", hasPhoto: false).instructions.contains("按文字描述"))
 
     let week = HealthWeek(now: now)
     var snapshot = HealthSnapshot(week: week)
@@ -197,7 +197,23 @@ func checkWorkoutCutoff() {
     precondition(report.reassessment(profile: profile) != nil && !report.current.nutritionSummary.contains("体重"))
     let sparse = JournalReport(window: window, totals: totals, marked: [])
     precondition(sparse.current.calories == nil && sparse.reassessment(profile: profile) == nil)
+    let fullReview = WeeklyAdvice(report: report, profile: profile, health: "SHARED")
+    precondition(fullReview.prompt.input.contains("208") && fullReview.prompt.input.contains("SHARED"))
+    precondition(!fullReview.prompt.input.contains("体重") && fullReview.comparison.contains("持平"))
+    let partialMarks = marks.subtracting([MealAdviceContext.localDate(now)])
+    let partial = JournalReport(window: window, totals: totals, marked: partialMarks)
+    let brief = WeeklyAdvice(report: partial, profile: profile, health: "NO_ACCESS")
+    precondition(brief.prompt.input.contains("4/7") && !brief.prompt.input.contains("208"))
+    precondition(!brief.prompt.input.contains("千卡") && !brief.prompt.input.contains("NO_ACCESS") && brief.comparison.contains("不比较"))
+    let noDays = WeeklyAdvice(report: sparse, profile: profile, health: nil)
+    precondition(noDays.prompt.input.contains("0/7") && !noDays.prompt.input.contains("千卡"))
+    profile.weeklyLossKg = 0.4
+    profile.customDeficitLimits = .init(dailyKcal: 770, percent: 32)
     try settings.save(profile)
+    precondition(AppSettings(defaults: prefs).profile.customDeficitLimits == profile.customDeficitLimits)
+    var badCaps = profile
+    badCaps.customDeficitLimits = .init(dailyKcal: 0, percent: nil)
+    precondition((try? settings.save(badCaps)) == nil && settings.profile.customDeficitLimits == profile.customDeficitLimits)
     precondition(AppSettings(defaults: prefs).profile.macroTargets == profile.customMacros)
     try service.mark(now, complete: true)
     foods.toggle(rice)
@@ -221,6 +237,28 @@ func checkWorkoutCutoff() {
     let imported = try JournalArchive.read(encoded)
     var invalidObject = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
     var invalidProfile = invalidObject["profile"] as! [String: Any]
+    invalidProfile.removeValue(forKey: "customDeficitLimits")
+    invalidObject["profile"] = invalidProfile
+    let oldBackup = try JournalArchive.read(JSONSerialization.data(withJSONObject: invalidObject))
+    precondition(oldBackup.profile.weeklyLossKg == 0.4 && oldBackup.profile.customDeficitLimits == nil)
+    invalidProfile["customDeficitLimits"] = ["dailyKcal": 770, "percent": 0]
+    invalidObject["profile"] = invalidProfile
+    let invalidLimits = try JSONSerialization.data(withJSONObject: invalidObject)
+    precondition((try? JournalArchive.read(invalidLimits)) == nil)
+    invalidProfile["customDeficitLimits"] = ["dailyKcal": 770]
+    invalidObject["profile"] = invalidProfile
+    let dailyOnly = try JournalArchive.read(JSONSerialization.data(withJSONObject: invalidObject))
+    precondition(dailyOnly.profile.customDeficitLimits == DeficitLimits(dailyKcal: 770, percent: nil))
+    invalidProfile.removeValue(forKey: "weeklyLossKg")
+    invalidObject["profile"] = invalidProfile
+    let missingRate = try JSONSerialization.data(withJSONObject: invalidObject)
+    precondition((try? JournalArchive.read(missingRate)) == nil)
+    invalidProfile.removeValue(forKey: "customDeficitLimits")
+    invalidProfile["weeklyLossKg"] = -1
+    invalidObject["profile"] = invalidProfile
+    let invalidRate = try JSONSerialization.data(withJSONObject: invalidObject)
+    precondition((try? JournalArchive.read(invalidRate)) == nil)
+    invalidProfile["weeklyLossKg"] = 0.4
     invalidProfile["customMacros"] = ["carbs": -20, "fat": 60]
     invalidObject["profile"] = invalidProfile
     let invalid = try JSONSerialization.data(withJSONObject: invalidObject)
@@ -235,6 +273,8 @@ func checkWorkoutCutoff() {
     let again = try imported.restore(into: other, settings: restored, favorites: saved, restoreProfile: false)
     precondition(count == 3 && again == 0 && restored.profile.targetWeight == 65)
     precondition(restored.provider == .openAI && restored.corrections.isEmpty)
+    precondition(restored.profile.weeklyLossKg == 0.4)
+    precondition(restored.profile.customDeficitLimits == profile.customDeficitLimits)
     precondition(restored.profile.macroTargets == profile.customMacros)
     let importedKeys = try other.fetch(FetchDescriptor<CompleteDay>()).map(\.key)
     precondition(saved.contains(rice) && importedKeys == [MealAdviceContext.localDate(now)])
@@ -254,6 +294,10 @@ try await MainActor.run {
     try checkMealChanges()
     checkWorkoutCutoff()
     try checkGuidance()
+    try checkAdvice()
+    try checkAdaptiveGoals()
+    try checkGoalSaving()
+    try checkDailyBudget()
     checkChartSelection()
     try checkJournal()
 }

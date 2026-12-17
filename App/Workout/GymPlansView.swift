@@ -169,16 +169,17 @@ struct GymAIPlanView: View {
         defer { busy = false }
         let moves = GymMove.all.filter { $0.equipment == "徒手" || equipment.contains($0.equipment) }
         let options = moves.map { "\($0.id) | \($0.name) | \($0.equipment) | \($0.muscle)" }.joined(separator: "\n")
-        let prompt = """
-        请用中文编排一个可重复执行的每周力量训练计划。经验：\(experience)，每周 \(frequency) 天，每次约 \(minutes) 分钟。
-        每个训练日的动作、组数、休息和总量应适应该经验与时长。每个动作只用下列目录中的准确 ID。
-        目录：\n\(options)
-        只返回 JSON 对象：{"title":"计划名称","days":[{"name":"训练日名称","moves":[{"exerciseID":"动作 ID","sets":3,"reps":8,"rest":90}]}]}。
-        days 必须恰好 \(frequency) 项，每天 1–12 个动作，每个动作 1–12 组、每组 1–100 次、组间休息 0–600 秒。
+        let rules = """
+        请用中文编排一个可重复执行的每周力量训练计划。按用户提供的训练经验、每周天数、单次时长和可用动作目录编排。
+        每个训练日的动作、组数、休息和总量应适应该经验与时长。每个动作只用目录中的准确 ID。
+        只返回 JSON 对象 {"title":"计划名称","days":[{"name":"训练日名称","moves":[{"exerciseID":"动作 ID","sets":3,"reps":8,"rest":90}]}]}。
+        days 项数必须等于每周天数，每天 1–12 个动作，每个动作 1–12 组、每组 1–100 次、组间休息 0–600 秒。
         """
         do {
-            let summary = health.aiSummary(for: settings.provider).map { "\n已授权的健康摘要：\($0)" } ?? ""
-            let result = try await AIClient.complete(prompt: prompt + summary, model: settings.model)
+            let summary = health.aiSummary(for: settings.provider).map { "\n已授权的健康摘要 \($0)" } ?? ""
+            let input = "经验 \(experience)，每周 \(frequency) 天，每次约 \(minutes) 分钟。\n动作目录\n\(options)\(summary)"
+            let prompt = AIPrompt(instructions: rules, input: input, output: .training)
+            let result = try await AIClient.complete(prompt: prompt, model: settings.model)
             try Task.checkCancellation()
             response = result
             proposal = try GymPlanner.decode(result.content, allowed: Set(moves.map(\.id)), frequency: frequency)

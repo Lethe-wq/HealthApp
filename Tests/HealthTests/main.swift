@@ -77,6 +77,10 @@ precondition(activity.contains("统计日期 2026-03-04 至 2026-03-10"))
 precondition(activity.contains("日均步数 667 步（2/7 天有记录）"))
 precondition(activity.contains("日均活动能量 187 千卡（3/7 天有记录）"))
 precondition(!activity.contains("1234") && !activity.contains("421") && !activity.contains("体重"))
+data.restingEnergy[week.today] = 1789
+precondition(data.summary(selected: [.restingEnergy], share: true, now: noon) == nil)
+precondition(data.summary(selected: [.steps, .energy, .restingEnergy], share: true, now: noon) == activity)
+precondition(HealthMetric(rawValue: "energy") == .energy)
 data.weights = [weight(0, 1, 80), weight(0, 2, 81), weight(6, 2, .nan)]
 precondition(data.summary(selected: [.weight], share: true, now: noon) == nil)
 data.failed = [.steps, .workouts]
@@ -88,15 +92,60 @@ var partial = data
 partial.pending = [.steps, .weight]
 partial.failed = [.workouts]
 let bodyTypes = Set(HealthMetric.bodyMetrics)
-precondition(partial.readableTypes(in: all) == bodyTypes.union([.energy]))
+precondition(partial.readableTypes(in: all) == bodyTypes.union(HealthMetric.energyMetrics))
 precondition(partial.emptyTypes(in: all) == bodyTypes)
 precondition(partial.summary(selected: [.steps, .weight, .workouts], share: true, now: noon) == nil)
 precondition(partial.summary(selected: all, share: true, now: noon)?.contains("日均活动能量") == true)
 partial.energy.removeAll()
 precondition(partial.emptyTypes(in: all) == bodyTypes.union([.energy]))
+partial.restingEnergy.removeAll()
+precondition(partial.emptyTypes(in: all) == bodyTypes.union(HealthMetric.energyMetrics))
 partial.pending = all
 precondition(partial.readableTypes(in: all).isEmpty && partial.emptyTypes(in: all).isEmpty)
 print("健康趋势、训练关联和 AI 摘要测试通过")
+
+// The 14 days cross a daylight-saving transition. Never mix dates or include today.
+func checkEnergy() {
+    var snapshot = HealthSnapshot(week: week)
+    func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: -offset, to: week.today)! }
+    func average() -> HealthEnergyAverage? { HealthEnergyAverage(snapshot: snapshot, through: week) }
+    for offset in [0, 15] {
+        snapshot.restingEnergy[day(offset)] = 999
+        snapshot.energy[day(offset)] = 999
+    }
+    snapshot.restingEnergy[day(1)] = 1800
+    snapshot.energy[day(2)] = 400
+    precondition(average() == nil)
+    snapshot.energy[day(1)] = 0
+    snapshot.restingEnergy[day(14)] = 1600
+    snapshot.energy[day(14)] = 600
+    for (index, pair) in [(Double.nan, 300.0), (1600, -.infinity), (1700, -1), (0, 300)].enumerated() {
+        snapshot.restingEnergy[day(index + 3)] = pair.0
+        snapshot.energy[day(index + 3)] = pair.1
+    }
+    let paired = average()!
+    precondition(paired.days == 2 && paired.resting == 1700 && paired.active == 300)
+    precondition(paired.total == 2000 && !paired.hasCoverage)
+    for offset in 1...14 {
+        snapshot.restingEnergy[day(offset)] = 1700
+        snapshot.energy[day(offset)] = 450
+    }
+    precondition(average()!.days == 14 && average()!.total == 2150 && average()!.hasCoverage)
+    for offset in 8...10 { snapshot.energy.removeValue(forKey: day(offset)) }
+    precondition(average()!.days == 11 && !average()!.hasCoverage)
+    snapshot.energy[day(8)] = 450
+    for offset in 1...2 { snapshot.restingEnergy.removeValue(forKey: day(offset)) }
+    precondition(average()!.days == 10 && average()!.hasCoverage)
+    let tomorrow = HealthWeek(now: day(-1), calendar: calendar)
+    precondition(HealthEnergyAverage(snapshot: snapshot, through: tomorrow) == nil)
+    snapshot.pending = [.restingEnergy]
+    precondition(average() == nil)
+    snapshot.pending = []
+    snapshot.failed = [.energy]
+    precondition(average() == nil)
+    print("14 天同日能量均值、缺测、真实零值、授权状态、夏令时与跨日边界通过")
+}
+checkEnergy()
 
 var body = HealthSnapshot(week: week)
 func reading(_ type: HealthMetric, _ raw: Double) -> BodyReading? {

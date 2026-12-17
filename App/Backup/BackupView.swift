@@ -48,6 +48,12 @@ struct BackupView: View {
                     LabeledContent("训练计划 / 记录", value: "\(archive.plans.count) / \(archive.sessions.count)")
                     LabeledContent("我的食物", value: "\(archive.bookmarks.personal.count)")
                     Toggle("替换本机个人资料、目标及模型选择", isOn: $restoreProfile)
+                    if restoreProfile, let limits = archive.profile.customDeficitLimits {
+                        LabeledContent("备份中的缺口上限", value: limits.summary)
+                        if limits.relaxesDefault {
+                            Text(DeficitLimits.caution).font(.footnote).foregroundStyle(.orange)
+                        }
+                    }
                     Button("合并到本机") { confirm = true }
                     Button("取消导入", role: .cancel) { self.archive = nil }
                 }
@@ -79,6 +85,10 @@ struct BackupView: View {
                 } catch { message = error.localizedDescription }
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            if restoreProfile, let limits = archive?.profile.customDeficitLimits {
+                Text("将同时恢复自定义缺口上限 \(limits.summary)。" + (limits.relaxesDefault ? DeficitLimits.caution : ""))
+            }
         }
         .alert("备份与恢复", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }

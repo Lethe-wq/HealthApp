@@ -93,29 +93,111 @@ struct PeriodReview {
     }
 
     // HealthKit aggregates are appended separately, only with the existing opt-in.
+    var coverage: String {
+        "完整记录 \(complete.count)/7 天，部分记录 \(logged.count - complete.count) 天"
+    }
+
     var nutritionSummary: String {
-        let coverage = "完整记录 \(complete.count)/7 天，部分记录 \(logged.count - complete.count) 天"
         guard let calories, let protein else { return coverage + "，无完整日均值" }
-        return coverage + "，完整记录日平均 \(calories.rounded()) 千卡、蛋白质 \(protein.rounded()) 克"
+        return coverage + "，完整记录日平均 \(calories.rounded().formatted(.number.grouping(.never))) 千卡、蛋白质 \(protein.rounded().formatted(.number.grouping(.never))) 克"
     }
 }
 
 struct JournalReport {
     let current: PeriodReview
     let prior: PeriodReview
+    let energyTrend: EnergyTrend?
+    let healthEnergy: HealthEnergyAverage?
 
     init(window: TrendWindow, totals: [Date: MealTotals], marked: Set<String>) {
+        healthEnergy = HealthEnergyAverage(snapshot: window.snapshot, through: window.week)
+        energyTrend = EnergyTrend.measure(window: window, totals: totals, marked: marked)
         current = PeriodReview(week: window.week, totals: totals, marked: marked,
                                snapshot: window.snapshot, workouts: window.workouts.count)
         prior = PeriodReview(week: window.previousWeek, totals: totals, marked: marked,
                              snapshot: window.snapshot, workouts: window.previousWorkoutCount)
     }
 
+    var canCompareNutrition: Bool { min(current.complete.count, prior.complete.count) >= 5 }
+
+    // The comparison stays useful before two full weeks of food records are available.
+    var recentWeight: Double? { current.weighIns >= 3 ? current.weight : nil }
+
+    func formulaEstimate(profile: PersonalGoals) -> GoalEstimate? {
+        guard let weight = recentWeight ?? Double(profile.weight), let age = Int(profile.age),
+              let height = Double(profile.height) else { return nil }
+        return GoalEstimate.make(age: age, height: height, weight: weight, sex: profile.sex,
+                                 activity: profile.activity, goal: .maintain)
+    }
+
     func reassessment(profile: PersonalGoals) -> GoalEstimate? {
-        guard min(current.complete.count, prior.complete.count) >= 5,
+        guard canCompareNutrition,
               min(current.weighIns, prior.weighIns) >= 3, let mean = current.weight,
               let age = Int(profile.age), let height = Double(profile.height) else { return nil }
+        if profile.usesWeeklyGoal && energyTrend == nil { return nil }
         return GoalEstimate.make(age: age, height: height, weight: mean, sex: profile.sex,
-                                 activity: profile.activity, goal: profile.direction)
+                                 activity: profile.activity, goal: profile.direction,
+                                 weeklyLossKg: profile.weeklyLossKg, targetWeight: profile.targetWeight,
+                                 trend: profile.usesWeeklyGoal ? energyTrend : nil,
+                                 healthMaintenance: healthEnergy.flatMap { $0.hasCoverage ? $0.total : nil },
+                                 customLimits: profile.customDeficitLimits)
+    }
+}
+
+extension EnergyTrend {
+    /// Use consecutive seven-day blocks ending today. Never bridge a missing week.
+    static func measure(window: TrendWindow, totals: [Date: MealTotals], marked: Set<String>) -> Self? {
+        let snapshot = window.snapshot
+        guard snapshot.readableTypes(in: [.weight]).contains(.weight) else { return nil }
+        let week = window.week
+        let weights = snapshot.dailyWeights
+        var readings: [(day: Int, kg: Double)] = []
+        var intake: [(day: Int, kcal: Double)] = []
+        var weeks = 0
+        for block in 0..<4 {
+            var samples: [(Int, Double)] = []
+            var complete: [(Int, Double)] = []
+            for offset in 0..<7 {
+                // Calendar offsets, not elapsed seconds, also work on DST transitions.
+                let day = -(block * 7 + offset)
+                guard let date = week.calendar.date(byAdding: .day, value: day, to: week.today) else { return nil }
+                if let mass = weights[date] {
+                    guard (30...300).contains(mass) else { return nil }
+                    samples.append((day, mass))
+                }
+                if let energy = totals[date]?.energy, (1...10000).contains(energy),
+                   marked.contains(MealAdviceContext.localDate(date, timeZone: week.calendar.timeZone)) {
+                    complete.append((day, energy))
+                }
+            }
+            guard samples.count >= 3, complete.count >= 5 else { break }
+            // The latest mean feeds the formula, so even a single gross
+            // measurement error can skew the estimate despite a robust slope.
+            let masses = samples.map { $0.1 }.sorted()
+            guard let low = masses.first, let high = masses.last, high <= low * 1.10 else { return nil }
+            weeks += 1
+            readings.append(contentsOf: samples)
+            intake.append(contentsOf: complete)
+        }
+        guard weeks >= 2, let newest = readings.first, let oldest = readings.last else { return nil }
+
+        // Median of pairwise slopes over at least seven days limits the
+        // influence of isolated weigh-ins. Positive slopes here denote loss.
+        var rates: [Double] = []
+        for (index, newer) in readings.enumerated() {
+            for older in readings.dropFirst(index + 1) {
+                let days = newer.day - older.day
+                if days >= 7 { rates.append((older.kg - newer.kg) * 7 / Double(days)) }
+            }
+        }
+        guard rates.count >= 3 else { return nil }
+        rates.sort()
+        let median = (rates[(rates.count - 1) / 2] + rates[rates.count / 2]) / 2
+        let span = oldest.day..<newest.day
+        let matched = intake.filter { span.contains($0.day) }
+        guard matched.count * 7 >= span.count * 5 else { return nil }
+        let mean = matched.reduce(0.0) { $0 + $1.kcal } / Double(matched.count)
+        return Self(weeks: weeks, intakeDays: matched.count, weighIns: readings.count,
+                    meanIntake: mean, lossPerWeek: median)
     }
 }

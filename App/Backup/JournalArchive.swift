@@ -101,6 +101,7 @@ struct JournalArchive: Codable {
               (0...10000).contains(profile.calories), (0...1000).contains(profile.protein),
               !profile.confirmed || (profile.calories >= 1 && profile.protein >= 1),
               profile.customMacros.map({ profile.confirmed && $0.valid }) ?? true,
+              profile.validWeeklySettings,
               profile.targetWeight.map({ (30...300).contains($0) }) ?? true,
               bookmarks.personal.allSatisfy({ validFood($0) && $0.canConfirm && $0.catalogID == nil }),
               sessions.filter({ $0.end == nil }).count <= 1 else { throw ArchiveIssue.invalid }

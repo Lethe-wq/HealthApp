@@ -10,14 +10,14 @@ run() {
     xcrun swiftc -module-cache-path "${TMPDIR:-/tmp}/foodjournal-swift-cache" "$@" -o "$work/$name"
     "$work/$name"
 }
-run core App/Core/{Goals,AIWire}.swift Tests/CoreTests/main.swift
-run nutrition App/Nutrition/{NutritionCore,MealEstimate}.swift Tests/NutritionTests/main.swift
-run persistence App/Core/{StoredList,AppSettings,Goals,AIWire}.swift \
+run core App/Core/{Goals,AIPrompt,AIWire}.swift Tests/CoreTests/main.swift
+run nutrition App/Core/AIPrompt.swift App/Nutrition/{NutritionCore,FoodCatalog,MealEstimate}.swift Tests/NutritionTests/main.swift
+run persistence App/Core/{StoredList,AppSettings,Goals,AIPrompt,AIWire}.swift \
     App/Nutrition/{NutritionCore,FoodCatalog,FavoriteFoods,Meal,MealService,PortionMemory}.swift \
     Tests/NutritionTests/Persistence/main.swift
-run label-vision App/Nutrition/{NutritionCore,MealEstimate,FoodLabelReader}.swift Tests/NutritionTests/Vision/main.swift
+run label-vision App/Core/AIPrompt.swift App/Nutrition/{NutritionCore,FoodCatalog,MealEstimate,FoodLabelReader}.swift Tests/NutritionTests/Vision/main.swift
 run training App/Core/StoredList.swift App/Workout/{GymCore,GymModels}.swift Tests/WorkoutTests/main.swift
 run health App/Health/HealthMetrics.swift Tests/HealthTests/main.swift
-run journal App/Core/{StoredList,AppSettings,Goals,AIWire,JournalStore}.swift App/Health/{HealthMetrics,JournalReport,ChartSelection}.swift \
-    App/Nutrition/{NutritionCore,FoodCatalog,FavoriteFoods,Meal,MealService,MealEstimate,PortionMemory,NextMeal}.swift \
-    App/Workout/{GymCore,GymModels}.swift App/Backup/JournalArchive.swift Tests/JournalTests/{MealGuidance,Migration,main}.swift
+run journal App/Core/{StoredList,AppSettings,Goals,GoalDraft,AIPrompt,AIWire,JournalStore}.swift App/Health/{HealthMetrics,JournalReport,ChartSelection,DailyBudget}.swift \
+    App/Nutrition/{NutritionCore,FoodCatalog,FavoriteFoods,Meal,MealService,MealEstimate,PortionMemory,NextMeal,NutritionAdvice}.swift \
+    App/Workout/{GymCore,GymModels}.swift App/Backup/JournalArchive.swift Tests/JournalTests/{AdaptiveGoals,DailyBudgetChecks,MealGuidance,Migration,main}.swift

@@ -16,6 +16,7 @@ private struct Result: Encodable {
     let stage: String
     var seconds: Double
     var items: [String]?
+    var unrecognized: Bool?
     var total: NutritionValues?
     var absoluteError: NutritionValues?
     var inputTokens: Int?
@@ -92,19 +93,24 @@ private struct Result: Encodable {
                         let text = try AIWire.content(data: data, status: status)
                         let portions = try MealEstimate.decode(text)
                         result.items = portions.map(\.name)
-                        let n = portions.map(\.total)
-                        let totals = NutritionValues(energyKcal: n.compactMap(\.energyKcal).reduce(0,+),
-                                                    protein: n.compactMap(\.protein).reduce(0,+),
-                                                    carbs: n.compactMap(\.carbs).reduce(0,+),
-                                                    fat: n.compactMap(\.fat).reduce(0,+))
-                        result.total = totals
-                        if let ref = sample.reference {
-                            func delta(_ value: Double?, _ expected: Double?) -> Double? {
-                                guard let value, let expected else { return nil }; return abs(value-expected)
+                        if portions.isEmpty {
+                            // No estimate is not a zero-calorie meal.
+                            result.unrecognized = true
+                        } else {
+                            let n = portions.map(\.total)
+                            let totals = NutritionValues(energyKcal: n.compactMap(\.energyKcal).reduce(0,+),
+                                                        protein: n.compactMap(\.protein).reduce(0,+),
+                                                        carbs: n.compactMap(\.carbs).reduce(0,+),
+                                                        fat: n.compactMap(\.fat).reduce(0,+))
+                            result.total = totals
+                            if let ref = sample.reference {
+                                func delta(_ value: Double?, _ expected: Double?) -> Double? {
+                                    guard let value, let expected else { return nil }; return abs(value-expected)
+                                }
+                                result.absoluteError = NutritionValues(energyKcal: delta(totals.energyKcal, ref.energyKcal),
+                                                                       protein: delta(totals.protein, ref.protein),
+                                                                       carbs: delta(totals.carbs, ref.carbs), fat: delta(totals.fat, ref.fat))
                             }
-                            result.absoluteError = NutritionValues(energyKcal: delta(totals.energyKcal, ref.energyKcal),
-                                                                   protein: delta(totals.protein, ref.protein),
-                                                                   carbs: delta(totals.carbs, ref.carbs), fat: delta(totals.fat, ref.fat))
                         }
                     } catch {
                         failed = true

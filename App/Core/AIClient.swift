@@ -42,7 +42,7 @@ enum KeyVault {
 }
 
 enum AIClient {
-    static func complete(prompt: String, image: Data? = nil, model: String) async throws -> AIResponse {
+    static func complete(prompt: AIPrompt, image: Data? = nil, model: String) async throws -> AIResponse {
         guard let provider = AIProvider.provider(for: model) else { throw AIError.unsupportedModel }
         guard let stored = try KeyVault.read(provider) else {
             throw provider == .openAI ? AIError.openAIKey : AIError.missingKey

@@ -2,7 +2,9 @@ import SwiftUI
 
 struct NextMealView: View {
     let totals: MealTotals
-    let profile: PersonalGoals
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var health: HealthStore
+    private var profile: PersonalGoals { health.budget(for: .now, settings: settings).applied }
     let model: String
     let edit: (MealDraft) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -14,15 +16,15 @@ struct NextMealView: View {
     @State private var error: String?
     @State private var request: Task<Void, Never>?
 
-    init(log: MealLog, profile: PersonalGoals, model: String, edit: @escaping (MealDraft) -> Void) {
+    init(log: MealLog, model: String, edit: @escaping (MealDraft) -> Void) {
         totals = log.totals
-        self.profile = profile
         self.model = model
         self.edit = edit
         _slot = State(initialValue: NextMeal.upcoming(at: .now, logged: Set(log.confirmed.map { $0.meal.slot })))
     }
 
     private var plan: NextMeal { NextMeal(totals: totals, profile: profile, slot: slot, selected: selected) }
+    private var noMatch: Bool { response != nil && suggestion == nil && error == nil }
     private var provider: String { AIProvider.provider(for: model)?.rawValue ?? "AI" }
 
     var body: some View {
@@ -66,11 +68,17 @@ struct NextMealView: View {
                         }.disabled(plan.options.isEmpty)
                     }
                     if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
-                    if let response { AIResponseButton(response: response) }
+                    if let response {
+                        if noMatch {
+                            Text("AI 没找到符合限制的搭配。可以更换食材或手动记录。").foregroundStyle(.secondary)
+                            if local != nil { Button("查看本机搭配") { reset() } }
+                        }
+                        AIResponseButton(response: response)
+                    }
                 } footer: {
-                    Text("点击生成才发送今日营养合计、目标差额、餐次、可用食材、偏好及忌口给 \(provider)。不发送餐照、纠错记录或 Apple 健康数据。")
+                    Text("点击生成才发送今日营养合计、基础目标差额、餐次、可用食材、偏好及忌口给 \(provider)。动态预算用于本机搭配和剩余量，不发送给 AI。")
                 }
-                if let choice = suggestion ?? local {
+                if !noMatch, let choice = suggestion ?? local {
                     Section {
                         ForEach(choice.portions) { item in
                             LabeledContent(item.name, value: "\(item.amount.mealNumber(1)) 克")
@@ -89,12 +97,16 @@ struct NextMealView: View {
                         } label: {
                             Label("带入记餐，核对后确认", systemImage: "square.and.pencil")
                         }.disabled(request != nil)
-                        if suggestion != nil, local != nil {
+                        if let suggestion, let local {
+                            if plan.prefersLocal(local, over: suggestion) {
+                                Text("按已设置的营养目标和今日记录，本机搭配更接近这餐的参考份量。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                             Button("查看本机搭配") { reset() }
                         }
                     } header: { Text(suggestion == nil ? "本机搭配" : "\(provider) 搭配 · 本机计算营养") }
                     footer: { Text("按食材标注的生熟状态称重，生重指烹饪前称重。烹调用油及调味料请另记。确认餐食前不计入日记。") }
-                } else if !plan.options.isEmpty && request == nil {
+                } else if !plan.options.isEmpty && request == nil && response == nil && error == nil {
                     Text("本机暂无匹配的组合。可以调整食材，或让 AI 根据偏好搭配。").foregroundStyle(.secondary)
                 }
             }
@@ -103,6 +115,7 @@ struct NextMealView: View {
             .onChange(of: slot, initial: true) { _, _ in reset() }
             .onChange(of: selected) { _, _ in reset() }
             .onChange(of: model) { _, _ in reset() }
+            .onChange(of: profile) { _, _ in local = plan.local }
             .onDisappear { request?.cancel() }
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in dismiss() }
         }
@@ -136,7 +149,8 @@ struct NextMealView: View {
         response = nil
         suggestion = nil
         error = nil
-        let input = plan
+        // The local plan can use the dynamic budget. AI only receives the confirmed base.
+        let input = NextMeal(totals: totals, profile: settings.profile, slot: slot, selected: selected)
         request = Task { @MainActor in
             defer { if !Task.isCancelled { request = nil } }
             do {
