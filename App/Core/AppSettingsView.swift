@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AppSettingsView: View {
+    @Environment(\.journalStyle) private var style
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
     @Environment(\.dismiss) private var dismiss
@@ -8,75 +9,83 @@ struct AppSettingsView: View {
     private var profile: PersonalGoals { settings.profile }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    NavigationLink {
-                        ProfileEditor(page: .goals, profile: profile)
-                    } label: {
-                        SettingsGoalCard(profile: profile)
-                    }
-                    .listRowBackground(JournalStyle.hero)
+        List {
+            Section {
+                NavigationLink {
+                    ProfileEditor(page: .goals, profile: profile)
+                } label: {
+                    SettingsGoalCard(profile: profile)
                 }
+                .listRowBackground(style.hero)
+            }
 
-                Section("身体与饮食") {
-                    editor(.personal, "person.fill", .teal)
-                    editor(.goals, "target", .green)
-                    NavigationLink {
-                        BudgetSettingsView()
-                    } label: {
-                        SettingsRow("热量预算", "flame.fill", .orange,
-                                    settings.budgetMode == .dynamic ? "动态" : "固定")
-                    }
-                    editor(.macros, "chart.pie.fill", .indigo,
-                           profile.confirmed ? (profile.customMacros == nil ? "自动分配" : "自定义") : "未设置")
-                    editor(.diet, "fork.knife", .brown)
-                }
-
-                Section("AI 与健康") {
-                    NavigationLink {
-                        AISettingsView()
-                    } label: {
-                        SettingsRow("AI 服务", "sparkles", .purple, settings.provider.rawValue)
-                    }
-                    NavigationLink {
-                        PortionMemoryView()
-                    } label: {
-                        SettingsRow("份量纠错记录", "scalemass.fill", .blue, "\(settings.corrections.count) 项")
-                    }
-                    NavigationLink {
-                        HealthSettingsView()
-                    } label: {
-                        SettingsRow("Apple 健康", "heart.fill", .pink,
-                                    health.available ? "已选 \(health.selected.count) 项" : "不可用")
-                    }
-                }
-
-                Section {
-                    NavigationLink {
-                        BackupView()
-                    } label: {
-                        SettingsRow("备份、恢复与导出", "externaldrive.fill", .gray)
-                    }
-                } header: {
-                    Text("数据管理")
-                } footer: {
-                    let info = Bundle.main.infoDictionary
-                    let version = info?["CFBundleShortVersionString"] as? String ?? ""
-                    let build = info?["CFBundleVersion"] as? String ?? ""
-                    Text("食练手记  \(version) (\(build))")
-                        .frame(maxWidth: .infinity).padding(.top, 8)
+            Section {
+                NavigationLink {
+                    ThemePicker(selection: $settings.theme)
+                } label: {
+                    SettingsRow("主题配色", "paintpalette.fill", style.tint, settings.theme.palette.name)
                 }
             }
-            .listSectionSpacing(.compact)
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+
+            Section("身体与饮食") {
+                editor(.personal, "person.fill", style.tint)
+                editor(.goals, "target", style.ink)
+                NavigationLink {
+                    BudgetSettingsView()
+                } label: {
+                    SettingsRow("热量预算", "flame.fill", .orange,
+                                settings.budgetMode == .dynamic ? "动态" : "固定")
                 }
+                editor(.macros, "chart.pie.fill", style.comparison,
+                       profile.confirmed ? (profile.customMacros == nil ? "自动分配" : "自定义") : "未设置")
+                editor(.diet, "fork.knife", .brown)
+            }
+
+            Section("AI 与健康") {
+                NavigationLink {
+                    AISettingsView()
+                } label: {
+                    SettingsRow("AI 服务", "sparkles", .purple, settings.provider.rawValue)
+                }
+                NavigationLink {
+                    PortionMemoryView()
+                } label: {
+                    SettingsRow("份量纠错记录", "scalemass.fill", .blue, "\(settings.corrections.count) 项")
+                }
+                NavigationLink {
+                    HealthSettingsView()
+                } label: {
+                    SettingsRow("Apple 健康", "heart.fill", .pink,
+                                health.available ? "已选 \(health.selected.count) 项" : "不可用")
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    BackupView()
+                } label: {
+                    SettingsRow("备份、恢复与导出", "externaldrive.fill", .gray)
+                }
+            } header: {
+                Text("数据管理")
+            } footer: {
+                let info = Bundle.main.infoDictionary
+                let version = info?["CFBundleShortVersionString"] as? String ?? ""
+                let build = info?["CFBundleVersion"] as? String ?? ""
+                Text("食练手记  \(version) (\(build))")
+                    .frame(maxWidth: .infinity).padding(.top, 8)
             }
         }
+        .scrollContentBackground(.hidden).background(style.paper)
+        .listSectionSpacing(.compact)
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成") { dismiss() }
+            }
+        }
+        .toolbar(.hidden, for: .tabBar)
     }
 
     private func editor(_ page: ProfileEditor.Page, _ icon: String, _ color: Color, _ value: String? = nil) -> some View {
@@ -117,6 +126,7 @@ private struct SettingsRow: View {
 }
 
 private struct SettingsGoalCard: View {
+    @Environment(\.journalStyle) private var style
     let profile: PersonalGoals
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -127,7 +137,7 @@ private struct SettingsGoalCard: View {
                     Text(profile.direction == .gradual ? "减脂" : "维持体重")
                 }
             }
-            .font(.subheadline.weight(.medium)).foregroundStyle(JournalStyle.mint)
+            .font(.subheadline.weight(.medium)).foregroundStyle(style.highlight)
 
             if profile.confirmed {
                 EnergyValue(calories: profile.calories)

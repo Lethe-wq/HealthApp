@@ -59,6 +59,7 @@ struct BudgetSettingsView: View {
 }
 
 struct BudgetDetails: View {
+    @Environment(\.journalStyle) private var style
     let budget: DailyBudget
 
     private var change: String {
@@ -92,11 +93,11 @@ struct BudgetDetails: View {
                         Label("动态调整", systemImage: "figure.walk")
                         Spacer()
                         Text(change).monospacedDigit()
-                    }.font(.subheadline.bold()).foregroundStyle(JournalStyle.mint)
-                }.tint(JournalStyle.mint)
+                    }.font(.subheadline.bold()).foregroundStyle(style.highlight)
+                }.tint(style.highlight)
             } else {
                 Label("动态预算 · 暂用基础目标", systemImage: "clock")
-                    .font(.subheadline.bold()).foregroundStyle(JournalStyle.mint)
+                    .font(.subheadline.bold()).foregroundStyle(style.highlight)
             }
             if let note = budget.note { Text(note).foregroundStyle(.white.opacity(0.9)) }
         }.font(.footnote)

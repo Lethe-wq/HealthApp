@@ -28,6 +28,7 @@ private struct DayMeals: View {
 }
 
 private struct JournalView: View {
+    @Environment(\.journalStyle) private var style
     let day: Date
     let selectDay: (Date) -> Void
     let log: MealLog
@@ -35,7 +36,6 @@ private struct JournalView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
     @Environment(\.modelContext) private var context
-    @Environment(\.colorScheme) private var scheme
     @State private var draft: MealDraft?
     @State private var settingsOpen = false
     @State private var goalsOpen = false
@@ -48,7 +48,6 @@ private struct JournalView: View {
     @State private var errorMessage: String?
     @State private var followsToday = true
 
-    private var paper: Color { scheme == .dark ? Color(uiColor: .systemBackground) : Color(red: 0.97, green: 0.96, blue: 0.93) }
     private var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
     private var calendar: Calendar { .current }
     private var isToday: Bool { calendar.isDateInToday(day) }
@@ -68,8 +67,8 @@ private struct JournalView: View {
                                 Spacer()
                                 Text(settings.hasConfirmedGoals ? "按目标搭配" : "选择食材").font(.subheadline)
                                 Image(systemName: "chevron.right").font(.caption)
-                            }.foregroundStyle(JournalStyle.ink).padding(16)
-                                .background(JournalStyle.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+                            }.foregroundStyle(style.ink).padding(16)
+                                .background(style.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
                         }.buttonStyle(.plain)
                     }
                     if isToday { TodayActivity() }
@@ -77,7 +76,7 @@ private struct JournalView: View {
                     MealAdvice(day: day, log: log, complete: complete)
                 }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 32)
             }
-            .background(paper).navigationTitle(isToday ? "今日饮食" : "饮食日记")
+            .background(style.paper).navigationTitle(isToday ? "今日饮食" : "饮食日记")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await health.refresh() }
             .toolbar {
@@ -85,8 +84,10 @@ private struct JournalView: View {
                     Button { settingsOpen = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("设置")
                 }
             }
-            .sheet(isPresented: $goalsOpen) { GoalSheet() }
-            .sheet(isPresented: $settingsOpen) { AppSettingsView() }
+            .navigationDestination(isPresented: $goalsOpen) {
+                ProfileEditor(page: .goals, profile: settings.profile)
+            }
+            .navigationDestination(isPresented: $settingsOpen) { AppSettingsView() }
             .sheet(isPresented: $calendarOpen) { calendarSheet }
             .sheet(isPresented: $nextMealOpen, onDismiss: {
                 if let nextDraft { draft = nextDraft; self.nextDraft = nil }
@@ -213,6 +214,7 @@ private struct JournalView: View {
 }
 
 private struct TodayActivity: View {
+    @Environment(\.journalStyle) private var style
     @EnvironmentObject private var health: HealthStore
     @EnvironmentObject private var settings: AppSettings
 
@@ -236,7 +238,7 @@ private struct TodayActivity: View {
                     Spacer(minLength: 4)
                     if let energy { Label("活动 \(energy.mealNumber()) 千卡", systemImage: "flame.fill") }
                 }
-            }.font(.subheadline.weight(.medium)).foregroundStyle(JournalStyle.ink)
+            }.font(.subheadline.weight(.medium)).foregroundStyle(style.ink)
                 .padding(.horizontal, 6).accessibilityElement(children: .combine)
         }
     }

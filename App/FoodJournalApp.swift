@@ -47,7 +47,6 @@ struct FoodJournalApp: App {
             WorkoutView().tabItem { Label("训练", systemImage: "dumbbell") }
             TrendsView().tabItem { Label("趋势", systemImage: "chart.xyaxis.line") }
         }
-        .tint(Color(red: 0.12, green: 0.43, blue: 0.32))
         .environmentObject(settings)
         .environmentObject(health)
         .environment(favorites)
@@ -65,5 +64,6 @@ struct FoodJournalApp: App {
         .sheet(isPresented: $showSetup) {
             GoalSheet(firstLaunch: true).environmentObject(settings).environmentObject(health).environment(favorites)
         }
+        .modifier(JournalAppearance(theme: settings.theme))
     }
 }

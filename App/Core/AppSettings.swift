@@ -78,6 +78,10 @@ struct PersonalGoals: Codable, Equatable {
 @MainActor
 final class AppSettings: ObservableObject {
     @Published private(set) var profile: PersonalGoals
+    @Published var theme: JournalTheme {
+        didSet { defaults.set(theme.rawValue, forKey: "journalTheme") }
+    }
+
     // Device-local opt-in. A restored profile must not enable HealthKit adjustments.
     @Published private(set) var budgetMode: BudgetMode
 
@@ -103,6 +107,7 @@ final class AppSettings: ObservableObject {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        theme = JournalTheme(rawValue: defaults.string(forKey: "journalTheme") ?? "") ?? .pine
         budgetMode = BudgetMode(rawValue: defaults.string(forKey: "calorieBudgetMode") ?? "") ?? .fixed
         corrections = defaults.data(forKey: "portionCorrections")
             .flatMap { try? JSONDecoder().decode([PortionCorrection].self, from: $0) } ?? []

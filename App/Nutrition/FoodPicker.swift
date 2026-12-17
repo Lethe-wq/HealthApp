@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct FoodPicker: View {
+    @Environment(\.journalStyle) private var style
     private enum Filter: String, CaseIterable {
         case all = "全部", favorites = "收藏", personal = "我的", mcdonalds = "麦当劳", kfc = "肯德基", everyday = "日常"
 
@@ -54,7 +55,7 @@ struct FoodPicker: View {
                                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                             if group == .personal {
                                                 Button("修改", systemImage: "pencil") { editingFood = food.template }
-                                                    .tint(.accentColor)
+                                                    .tint(style.onWhite)
                                             }
                                         }
                                 }
@@ -135,7 +136,7 @@ struct FoodPicker: View {
                         Spacer()
                         Button { add(selection.portions()) } label: {
                             Text("加入这餐").font(.headline).padding(.horizontal, 10).padding(.vertical, 5)
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.borderedProminent).tint(style.onWhite).foregroundStyle(.white)
                     }
                     .padding(.horizontal, 20).padding(.vertical, 12)
                     .background(.regularMaterial)

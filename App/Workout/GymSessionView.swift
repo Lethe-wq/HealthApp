@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct GymSessionView: View {
+    @Environment(\.journalStyle) private var style
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -41,7 +42,7 @@ struct GymSessionView: View {
                                 Button("跳过") { session.restUntil = nil; save() }
                                     .font(.caption).buttonStyle(.borderless)
                             }
-                            .foregroundStyle(Color.gymPine)
+                            .foregroundStyle(style.tint)
                         }
                     }
                     if !finished {
@@ -139,7 +140,7 @@ struct GymSessionView: View {
             }
             ForEach(Array(block.entries.enumerated()), id: \.element.id) { index, set in
                 HStack {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.gymPine)
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(style.tint)
                     Text("第 \(index + 1) 组")
                     Spacer()
                     Text(values(set)).monospacedDigit()
@@ -172,7 +173,8 @@ struct GymSessionView: View {
                         } label: {
                             Image(systemName: "checkmark").font(.body.bold()).frame(minWidth: 28, minHeight: 25)
                         }
-                        .buttonStyle(.borderedProminent).disabled(block.pendingSet == nil).accessibilityLabel("记录这一组")
+                        .buttonStyle(.borderedProminent).tint(style.onWhite).foregroundStyle(.white)
+                        .disabled(block.pendingSet == nil).accessibilityLabel("记录这一组")
                     }.textFieldStyle(.roundedBorder).focused($editing)
                 }.disabled(paused)
             }

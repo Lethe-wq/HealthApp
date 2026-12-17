@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NextMealView: View {
+    @Environment(\.journalStyle) private var style
     let totals: MealTotals
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
@@ -87,7 +88,7 @@ struct NextMealView: View {
                             Text("约 \(choice.totals.energy.mealNumber()) 千卡").font(.title3.bold())
                             Text("蛋白质 \(choice.totals.protein.mealNumber(1)) 克 · 碳水 \(choice.totals.carbs.mealNumber(1)) 克 · 脂肪 \(choice.totals.fat.mealNumber(1)) 克")
                                 .font(.footnote)
-                        }.monospacedDigit().foregroundStyle(JournalStyle.ink)
+                        }.monospacedDigit().foregroundStyle(style.ink)
                         if profile.confirmed {
                             DisclosureGroup("按此搭配，全天还差多少") { remaining(after: choice.totals) }
                         }

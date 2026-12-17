@@ -1,18 +1,7 @@
 import SwiftUI
 
-enum JournalStyle {
-    static let pine = Color(red: 0.055, green: 0.225, blue: 0.195)
-    static let mint = Color(red: 0.77, green: 0.94, blue: 0.65)
-    static let apricot = Color(red: 1, green: 0.77, blue: 0.54)
-    static let ink = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red: 0.6, green: 0.88, blue: 0.74, alpha: 1) :
-            UIColor(red: 0.06, green: 0.36, blue: 0.26, alpha: 1)
-    })
-    static let hero = LinearGradient(colors: [pine, Color(red: 0.1, green: 0.35, blue: 0.29)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing)
-}
-
 struct IntakeCard: View {
+    @Environment(\.journalStyle) private var style
     let totals: MealTotals
     let mealCount: Int
     let day: Date
@@ -29,7 +18,7 @@ struct IntakeCard: View {
         let goal = profile.confirmed && profile.calories > 0
         let gap = profile.calories - totals.energy
         let progress = goal ? min(1, totals.energy / profile.calories) : 0
-        let accent = goal && gap < 0 ? JournalStyle.apricot : JournalStyle.mint
+        let accent = goal && gap < 0 ? style.apricot : style.highlight
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -73,9 +62,9 @@ struct IntakeCard: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
             layout {
-                nutrient("蛋白质", totals.protein, target: goal ? profile.protein : nil, accent: JournalStyle.mint)
-                nutrient("碳水", totals.carbs, target: targets?.carbs, accent: JournalStyle.apricot)
-                nutrient("脂肪", totals.fat, target: targets?.fat, accent: Color(red: 0.66, green: 0.85, blue: 1))
+                nutrient("蛋白质", totals.protein, target: goal ? profile.protein : nil, accent: style.highlight)
+                nutrient("碳水", totals.carbs, target: targets?.carbs, accent: style.apricot)
+                nutrient("脂肪", totals.fat, target: targets?.fat, accent: style.detail)
             }
             if goal {
                 Button(action: openSettings) {
@@ -84,12 +73,12 @@ struct IntakeCard: View {
                             (profile.customMacros == nil ? "碳水和脂肪为估算目标" : "已自定义碳水和脂肪"))
                             .foregroundStyle(.white.opacity(0.84))
                         Spacer(minLength: 4)
-                        Label("调整目标", systemImage: "slider.horizontal.3").foregroundStyle(JournalStyle.mint)
+                        Label("调整目标", systemImage: "slider.horizontal.3").foregroundStyle(style.highlight)
                     }.font(.caption.weight(.medium)).padding(.vertical, 4).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
         }.padding(20).foregroundStyle(.white)
-            .background(JournalStyle.hero, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(style.hero, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private func nutrient(_ label: String, _ value: Double, target: Double?, accent: Color) -> some View {
@@ -135,6 +124,7 @@ private struct IntakeFill: Shape {
 }
 
 struct JournalActions: View {
+    @Environment(\.journalStyle) private var style
     let start: (MealDraft.Start) -> Void
     let reuse: () -> Void
     @Environment(\.dynamicTypeSize) private var size
@@ -142,8 +132,8 @@ struct JournalActions: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: size.isAccessibilitySize ? 1 : 4)
         VStack(spacing: 12) {
             LazyVGrid(columns: columns, spacing: 8) {
-                action("拍照记餐", "camera.fill", .teal) { start(.photo) }
-                action("AI 文字", "text.bubble.fill", .indigo) { start(.text) }
+                action("拍照记餐", "camera.fill", style.tint) { start(.photo) }
+                action("AI 文字", "text.bubble.fill", style.comparison) { start(.text) }
                 action("常用食物", "star.fill", .orange) { start(.library) }
                 action("手动记录", "square.and.pencil", .blue) { start(.manual) }
             }
@@ -153,7 +143,7 @@ struct JournalActions: View {
                 Button("复用餐食", systemImage: "doc.on.doc", action: reuse)
                 Spacer()
                 Button("扫描标签", systemImage: "text.viewfinder") { start(.label) }
-            }.font(.subheadline.weight(.medium)).foregroundStyle(JournalStyle.ink).padding(.horizontal, 6)
+            }.font(.subheadline.weight(.medium)).foregroundStyle(style.ink).padding(.horizontal, 6)
         }.padding(14).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 21))
     }
     private func action(_ title: String, _ icon: String, _ color: Color, perform: @escaping () -> Void) -> some View {

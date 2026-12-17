@@ -1,10 +1,6 @@
 import SwiftUI
 import SwiftData
 
-extension Color {
-    static let gymPine = Color(red: 0.12, green: 0.43, blue: 0.32)
-}
-
 private enum GymSheet: Identifiable {
     case newPlan, ai, edit(GymPlan), editStarter, library
 
@@ -20,6 +16,7 @@ private enum GymSheet: Identifiable {
 }
 
 struct WorkoutView: View {
+    @Environment(\.journalStyle) private var style
     @Environment(\.modelContext) private var context
     @Query(sort: \GymPlan.createdAt, order: .reverse) private var plans: [GymPlan]
     @Query(sort: \GymSession.startedAt, order: .reverse) private var sessions: [GymSession]
@@ -80,6 +77,7 @@ struct WorkoutView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden).background(style.paper)
             .navigationTitle("训练")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -130,13 +128,12 @@ struct WorkoutView: View {
             Button(action: action) {
                 Label(button, systemImage: symbol).font(.subheadline.bold())
                     .padding(.horizontal, 14).padding(.vertical, 9)
-                    .foregroundStyle(Color.gymPine).background(.white, in: Capsule())
+                    .foregroundStyle(style.onWhite).background(.white, in: Capsule())
             }.buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(22)
-        .background(LinearGradient(colors: [.gymPine, Color(red: 0.08, green: 0.28, blue: 0.23)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+        .background(style.hero)
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MaintenanceComparisonSection: View {
+    @Environment(\.journalStyle) private var style
     let report: JournalReport
     var openHealthAccess: (() -> Void)?
     @EnvironmentObject private var settings: AppSettings
@@ -32,13 +33,13 @@ struct MaintenanceComparisonSection: View {
         VStack(alignment: .leading, spacing: 5) {
             LabeledContent {
                 Text(value?.mealNumber() ?? "—").font(.headline.monospacedDigit())
-                    .foregroundStyle(value == nil ? Color.secondary : JournalStyle.ink)
+                    .foregroundStyle(value == nil ? Color.secondary : style.ink)
                     .accessibilityLabel(value.map { "\($0.mealNumber()) 千卡每天" } ?? "暂无估算")
             } label: {
                 Label {
                     Text(title).font(.subheadline.weight(.medium))
                 } icon: {
-                    Image(systemName: symbol).foregroundStyle(JournalStyle.ink)
+                    Image(systemName: symbol).foregroundStyle(style.ink)
                 }
             }
             Text(note).font(.footnote).foregroundStyle(.secondary)

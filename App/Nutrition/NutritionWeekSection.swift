@@ -3,6 +3,7 @@ import SwiftUI
 import Charts
 
 struct ReportSection: View {
+    @Environment(\.journalStyle) private var style
     let window: TrendWindow
     let openHealthAccess: () -> Void
     @EnvironmentObject private var settings: AppSettings
@@ -38,7 +39,7 @@ struct ReportSection: View {
                         ForEach(week.days, id: \.self) { date in
                             VStack(spacing: 7) {
                                 Capsule().fill(days[date] == nil ? Color.white.opacity(0.18) :
-                                    (report.current.complete[date] != nil ? JournalStyle.mint : JournalStyle.apricot))
+                                    (report.current.complete[date] != nil ? style.highlight : style.apricot))
                                     .frame(height: 7)
                                 Text(date.formatted(.dateTime.day())).font(.caption.monospacedDigit())
                             }
@@ -57,7 +58,7 @@ struct ReportSection: View {
                             GeometryReader { proxy in
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(.white.opacity(0.22))
-                                    Capsule().fill(JournalStyle.mint).frame(width: proxy.size.width * fraction)
+                                    Capsule().fill(style.highlight).frame(width: proxy.size.width * fraction)
                                 }
                             }.frame(height: 5)
                             Text("以近 90 天最早的测量日为起点，按近七天均重计算。").font(.caption2)
@@ -67,7 +68,7 @@ struct ReportSection: View {
                         } ?? "")).font(.footnote)
                     }
                 }.padding(20).foregroundStyle(.white)
-                    .background(JournalStyle.hero, in: RoundedRectangle(cornerRadius: 22))
+                    .background(style.hero, in: RoundedRectangle(cornerRadius: 22))
             }.buttonStyle(.plain).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 .sheet(isPresented: $showingReport) { ReportDetail(report: report) }
         }
@@ -77,6 +78,7 @@ struct ReportSection: View {
 }
 
 private struct HistoryChart: View {
+    @Environment(\.journalStyle) private var style
     enum Metric: String, CaseIterable { case calories = "热量", protein = "蛋白质", carbs = "碳水", fat = "脂肪", weight = "体重" }
     let week: HealthWeek
     let totals: [Date: MealTotals]
@@ -120,13 +122,23 @@ private struct HistoryChart: View {
                     .id("\(period)-\(metric.rawValue)")
             }
         } header: { Text("长期趋势") } footer: {
-            Text(metric == .weight ? "有测量的 \(series.includedCount) 天，每天取最后一次体重。虚线代表已设置的目标。" :
-                    "绿色为完整日（\(series.includedCount) 天），橙色为部分记录。未标记完整的日期不计入均值。")
+            if metric == .weight {
+                Text("有测量的 \(series.includedCount) 天，每天取最后一次体重。虚线代表已设置的目标。")
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Label("完整日（\(series.includedCount) 天）", systemImage: "circle.fill").foregroundStyle(style.ink)
+                        Label { Text("部分记录") } icon: { Image(systemName: "circle.fill").foregroundStyle(.orange) }
+                    }
+                    Text("未标记完整的日期不计入均值。")
+                }
+            }
         }
     }
 }
 
 private struct HistoryPlot: View {
+    @Environment(\.journalStyle) private var style
     let series: HistorySeries
     let unit: String
     let isWeight: Bool
@@ -139,10 +151,10 @@ private struct HistoryPlot: View {
                 ForEach(series.points) { point in
                     if isWeight {
                         PointMark(x: .value("日期", point.day, unit: .day), y: .value(unit, point.value))
-                            .foregroundStyle(JournalStyle.ink)
+                            .foregroundStyle(style.ink)
                     } else {
                         BarMark(x: .value("日期", point.day, unit: .day), y: .value(unit, point.value))
-                            .foregroundStyle(point.included ? JournalStyle.ink : .orange)
+                            .foregroundStyle(point.included ? style.ink : .orange)
                             .cornerRadius(3)
                     }
                 }
@@ -156,7 +168,7 @@ private struct HistoryPlot: View {
             .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisValueLabel(format: .dateTime.month().day()) } }
             .chartXSelection(value: $selection.snapping { series.nearest(to: $0)?.center })
             .chartOverlay { proxy in
-                ChartCursor(proxy: proxy, selection: $selection, color: JournalStyle.ink) { series.nearest(to: $0)?.value }
+                ChartCursor(proxy: proxy, selection: $selection, color: style.ink) { series.nearest(to: $0)?.value }
             }
             .frame(height: 166).padding(.vertical, 6)
             HistoryReadout(series: series, unit: unit, selection: $selection)

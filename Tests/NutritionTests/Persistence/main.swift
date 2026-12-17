@@ -187,3 +187,60 @@ try await MainActor.run { try testMealJournal() }
     print("\(all.count) catalog entries, aliases, servings, bookmarks, old records and day boundaries passed")
 }
 try await MainActor.run { try testCatalog() }
+
+@MainActor func testThemeSelection() throws {
+    let suite = "ThemeTests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = AppSettings(defaults: defaults)
+    precondition(settings.theme == .pine)
+    var profile = PersonalGoals()
+    profile.preferences = "清淡"
+    try settings.save(profile)
+    settings.selectBudget(.dynamic)
+    let model = settings.model
+    for theme in JournalTheme.allCases {
+        settings.theme = theme
+        let reopened = AppSettings(defaults: defaults)
+        precondition(reopened.theme == theme, "Theme did not survive relaunch: \(theme)")
+        precondition(reopened.profile == profile && reopened.budgetMode == .dynamic && reopened.model == model)
+    }
+    defaults.set("unknown", forKey: "journalTheme")
+    precondition(AppSettings(defaults: defaults).theme == .pine)
+    print("Theme switching, relaunch, fallback and independent settings passed")
+}
+try await MainActor.run { try testThemeSelection() }
+
+// Relative luminance in sRGB. Check the lighter end of each gradient as well as its base.
+func checkThemeContrast() {
+    func luminance(_ rgb: UInt32) -> Double {
+        func linear(_ shift: Int) -> Double {
+            let c = Double(rgb >> shift & 255) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+    func check(_ fg: UInt32, _ bg: UInt32, _ theme: JournalTheme) {
+        let a = luminance(fg), b = luminance(bg)
+        let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        precondition(ratio >= 4.5, "\(theme) \(String(fg, radix: 16)) on \(String(bg, radix: 16)): \(ratio)")
+    }
+    for theme in JournalTheme.allCases {
+        let p = theme.palette
+        for background in [p.start, p.end] {
+            for text in [0xFFFFFF, p.highlight, p.detail, JournalTheme.apricot] {
+                check(text, background, theme)
+            }
+        }
+        for text in [p.tint, p.ink, p.comparison] {
+            check(text, p.paper, theme)
+            check(text, 0xFFFFFF, theme)
+        }
+        for text in [p.nightTint, p.nightComparison] {
+            check(text, p.nightPaper, theme)
+            check(text, 0x2C2C2E, theme)
+        }
+    }
+    print("Theme card, light and dark palette contrast passed")
+}
+checkThemeContrast()

@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// A direct entry from Today or the weekly report needs its own navigation bar.
+/// A direct entry from onboarding or the weekly report needs its own navigation bar.
 struct GoalSheet: View {
     @EnvironmentObject private var settings: AppSettings
     var firstLaunch = false
 
     var body: some View {
         NavigationStack {
-            ProfileEditor(page: firstLaunch ? .setup : .goals, profile: settings.profile)
+            ProfileEditor(page: firstLaunch ? .setup : .goals, profile: settings.profile, sheetRoot: true)
         }
     }
 }
@@ -16,27 +16,45 @@ struct EditActions: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     @State private var discard = false
     let changed: Bool
+    var sheetRoot = false
     var cancelTitle = "取消"
     let canSave: Bool
     let save: () -> Void
 
+    private func requestExit() {
+        if changed { discard = true } else { dismiss() }
+    }
+
+    // Leave ordinary pushes to the system's interactive pop gesture. A sheet root
+    // or an edited form needs an explicit exit action instead.
+    private var guardedSwipe: some Gesture {
+        DragGesture(minimumDistance: 18, coordinateSpace: .local)
+            .onEnded { drag in
+                let delta = drag.translation
+                guard drag.startLocation.x <= 24, delta.width >= 60,
+                      delta.width > 2 * abs(delta.height) else { return }
+                requestExit()
+            }
+    }
+
     func body(content: Content) -> some View {
         content
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(true)
+            .navigationBarBackButtonHidden(changed)
+            .simultaneousGesture(changed || sheetRoot ? guardedSwipe : nil)
             .interactiveDismissDisabled(changed)
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(cancelTitle) {
-                        if changed { discard = true } else { dismiss() }
+                if changed || sheetRoot {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(cancelTitle, action: requestExit)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save).disabled(!canSave)
                 }
             }
-            .confirmationDialog("放弃未保存的修改？", isPresented: $discard, titleVisibility: .visible) {
+            .alert("放弃未保存的修改？", isPresented: $discard) {
                 Button("放弃修改", role: .destructive) { dismiss() }
                 Button("继续编辑", role: .cancel) {}
             }
@@ -44,6 +62,7 @@ struct EditActions: ViewModifier {
 }
 
 struct ProfileEditor: View {
+    @Environment(\.journalStyle) private var style
     enum Page: String {
         case personal = "个人资料"
         case goals = "热量与减重目标"
@@ -55,13 +74,15 @@ struct ProfileEditor: View {
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
     let page: Page
+    let sheetRoot: Bool
     @State private var draft: GoalDraft
     @State private var pending: GoalSaveRequest?
     @State private var note: String?
     @State private var showProfile: Bool
     @FocusState private var editing: Bool
 
-    init(page: Page, profile: PersonalGoals) {
+    init(page: Page, profile: PersonalGoals, sheetRoot: Bool = false) {
+        self.sheetRoot = sheetRoot
         self.page = page
         _draft = State(initialValue: GoalDraft(profile))
         _showProfile = State(initialValue: page == .setup || (!profile.confirmed && profile.weight.isEmpty))
@@ -113,7 +134,8 @@ struct ProfileEditor: View {
             }
         }
         .navigationTitle(page.rawValue)
-        .modifier(EditActions(changed: changed, cancelTitle: page == .setup ? "稍后设置" : "取消",
+        .modifier(EditActions(changed: changed, sheetRoot: sheetRoot,
+                              cancelTitle: page == .setup ? "稍后设置" : "取消",
                               canSave: editsGoal || changed, save: save))
         .onChange(of: settings.profile) { _, value in draft = GoalDraft(value) }
         .confirmationDialog(pending?.primary.confirmed == false ? "停用每日目标？" : "确认每日基础目标", isPresented: Binding(
@@ -150,7 +172,7 @@ struct ProfileEditor: View {
 
     @ViewBuilder private var goalFields: some View {
         Section {
-            preview.listRowBackground(JournalStyle.hero)
+            preview.listRowBackground(style.hero)
         }
         if page == .setup || draft.method != .manual || showProfile {
             Section {
@@ -228,7 +250,7 @@ struct ProfileEditor: View {
     private var preview: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(draft.usesManualEnergy ? "手动基础目标" : "建议每日摄入")
-                .font(.subheadline.weight(.medium)).foregroundStyle(JournalStyle.mint)
+                .font(.subheadline.weight(.medium)).foregroundStyle(style.highlight)
             if let kcal = draft.previewCalories {
                 EnergyValue(calories: kcal)
                 if let value = draft.currentEstimate {
@@ -237,7 +259,7 @@ struct ProfileEditor: View {
                     Text("维持 \(value.maintenance.mealNumber()) 千卡   ·   \(delta) \(abs(gap).mealNumber()) 千卡")
                         .font(.subheadline)
                     if draft.usesManualEnergy && DeficitLimits.standard.exceeded(by: gap, maintenance: value.maintenance) {
-                        Text(DeficitLimits.caution).font(.footnote).foregroundStyle(JournalStyle.apricot)
+                        Text(DeficitLimits.caution).font(.footnote).foregroundStyle(style.apricot)
                     }
                 }
             } else if draft.usesManualEnergy {
@@ -270,7 +292,7 @@ struct ProfileEditor: View {
                 if let estimate = draft.currentEstimate {
                     LabeledContent("建议摄入") {
                         Text("\(estimate.calories.mealNumber()) 千卡／天")
-                            .monospacedDigit().bold().foregroundStyle(JournalStyle.ink)
+                            .monospacedDigit().bold().foregroundStyle(style.ink)
                     }
                     WeeklyDeficitView(estimate: estimate, limits: draft.deficit.limits)
                 } else if draft.deficit.valid {

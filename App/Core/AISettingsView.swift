@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AISettingsView: View {
+    @Environment(\.journalStyle) private var style
     @EnvironmentObject private var settings: AppSettings
     @State private var hasKey = false
     @State private var verified = false
@@ -49,7 +50,7 @@ struct AISettingsView: View {
                     Text("向\(provider.rawValue) 的 \(settings.model) 发送一次内置香蕉图片。不会发送个人照片或健康数据，也不会写入日记。")
                 }
                 if verified {
-                    Label("本次连接成功", systemImage: "checkmark.circle.fill").foregroundStyle(JournalStyle.ink)
+                    Label("本次连接成功", systemImage: "checkmark.circle.fill").foregroundStyle(style.ink)
                 }
                 if let testResponse { AIResponseButton(response: testResponse) }
             } footer: {

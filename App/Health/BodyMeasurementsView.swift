@@ -46,15 +46,12 @@ struct BodyMeasurementsView: View {
 }
 
 private struct BodyTrendChart: View {
+    @Environment(\.journalStyle) private var style
     let metric: HealthMetric
     let history: BodyHistory
     @State private var selectedDate: Date?
-    @Environment(\.colorScheme) private var scheme
 
-    private var color: Color {
-        if metric == .bodyFat { return .indigo }
-        return scheme == .dark ? .teal : Color(red: 0, green: 0.45, blue: 0.44)
-    }
+    private var color: Color { metric == .bodyFat ? style.comparison : style.tint }
 
     private var ticks: [Date] {
         guard let start = history.readings.first?.date, let end = history.readings.last?.date else { return [] }

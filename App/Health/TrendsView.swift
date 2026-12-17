@@ -3,6 +3,7 @@ import SwiftData
 import Charts
 
 struct TrendsView: View {
+    @Environment(\.journalStyle) private var style
     @EnvironmentObject private var health: HealthStore
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<GymSession> { $0.endedAt != nil }, sort: \GymSession.startedAt, order: .reverse)
@@ -77,6 +78,7 @@ struct TrendsView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden).background(style.paper)
             .navigationTitle("趋势")
             .toolbar {
                 if health.available {
@@ -160,7 +162,7 @@ struct TrendsView: View {
                     return (day, trend.value)
                 })
                 HealthWeekChart(week: snapshot.week, values: daily, unit: "千克", averages: averages)
-                Text("圆点是当天体重，蓝色线段和菱形是截至当天的七日均值。")
+                Text("圆点是当天体重，线段和菱形是截至当天的七日均值。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("近七天暂无体重记录").foregroundStyle(.secondary)
@@ -277,6 +279,7 @@ struct TrendsView: View {
 }
 
 struct HealthWeekChart: View {
+    @Environment(\.journalStyle) private var style
     let week: HealthWeek
     let values: [Date: Double]
     let unit: String
@@ -294,11 +297,11 @@ struct HealthWeekChart: View {
                 if let averages {
                     PointMark(x: .value("日期", day, unit: .day), y: .value(unit, value))
                         .symbolSize(54)
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(style.tint)
                     if let mean = averages[day] {
                         LineMark(x: .value("日期", day, unit: .day), y: .value("七日均值", mean),
                                  series: .value("连续测量区间", segment(for: day)))
-                            .foregroundStyle(.indigo)
+                            .foregroundStyle(style.comparison)
                             .symbol(.diamond)
                             .symbolSize(27)
                     }
@@ -308,7 +311,7 @@ struct HealthWeekChart: View {
                 }
             }
         }
-        .foregroundStyle(Color.teal)
+        .foregroundStyle(style.tint)
         .chartXScale(domain: week.firstDay...(week.calendar.date(byAdding: .day, value: 1, to: week.today)!))
         .chartXAxis {
             AxisMarks(values: week.days) { _ in AxisValueLabel(format: .dateTime.day(), centered: true) }

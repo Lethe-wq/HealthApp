@@ -7,6 +7,7 @@ extension Double {
 }
 
 struct PortionEditor: View {
+    @Environment(\.journalStyle) private var style
     enum Purpose { case meal, manual, createSaved, editSaved }
     @Environment(\.dismiss) private var dismiss
     @Environment(FavoriteFoods.self) private var favorites
@@ -66,7 +67,7 @@ struct PortionEditor: View {
                             ForEach([0.5, 1, 1.5, 2], id: \.self) { amount in
                                 Button("\(amount.mealNumber(1)) 份") { food.setAmount(amount) }
                                     .frame(maxWidth: .infinity)
-                                    .tint(food.amount == amount ? Color.accentColor : Color.secondary)
+                                    .tint(food.amount == amount ? style.tint : Color.secondary)
                             }
                         }.buttonStyle(.bordered).font(.subheadline)
                     } else if food.amount > 0 {
