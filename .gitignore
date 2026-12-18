@@ -49,3 +49,6 @@ MealPhotos/
 *.[wW][eE][bB][pP]
 !App/BananaSample.jpg
 !App/Assets.xcassets/AppIcon.appiconset/Icon.png
+
+# Reviewed simulator screenshots for the changelog
+!/docs/changelog/build-[0-9]*/sim-*.jpg
