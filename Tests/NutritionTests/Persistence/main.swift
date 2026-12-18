@@ -159,6 +159,10 @@ try await MainActor.run { try testMealJournal() }
     try service.save(future, confirmed: true)
     let log = MealLog(try context.fetch(Meal.records(from: start, until: tomorrow)))
     precondition(log.confirmed.count == 1 && log.missing == ["早餐", "晚餐"])
+    let afternoon = Calendar.current.date(bySettingHour: 15, minute: 30, second: 0, of: start)!
+    precondition(log.overdue(on: start, now: afternoon) == ["早餐"])
+    precondition(log.overdue(on: start, now: tomorrow) == log.missing)
+    precondition(log.overdue(on: tomorrow, now: afternoon).isEmpty)
     precondition(abs(log.totals.energy - (1546 * 3 / 4.184 + 171)) < 0.0001)
     precondition(log.totals.protein == 52 && log.totals.carbs == 135 && log.totals.fat == 58.5)
     precondition(log.entries[0].portions[1].catalogID == wrap.id)

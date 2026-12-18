@@ -41,7 +41,7 @@ struct GymPlanEditor: View {
                   footer: { Text("点开训练日，调整动作顺序、组数、次数和休息时长。每个训练日至少需要一个动作。") }
                 if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
             }
-            .navigationTitle("编辑计划").navigationBarTitleDisplayMode(.inline)
+            .journalForm().navigationTitle("编辑计划").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -90,7 +90,7 @@ private struct GymDayEditor: View {
                 }
             }
         }
-        .navigationTitle("训练日").navigationBarTitleDisplayMode(.inline)
+        .journalForm().navigationTitle("训练日").navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .sheet(isPresented: $showLibrary) {
             GymCatalogueView { move in day.moves.append(GymPrescription(exerciseID: move.id)) }
@@ -153,7 +153,7 @@ struct GymAIPlanView: View {
                     }
                 }
                 .disabled(busy)
-                .navigationTitle("AI 训练计划").navigationBarTitleDisplayMode(.inline)
+                .journalForm().navigationTitle("AI 训练计划").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { request?.cancel(); dismiss() } } }
             }
             .onDisappear { request?.cancel() }

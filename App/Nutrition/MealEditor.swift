@@ -9,6 +9,11 @@ struct MealEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var settings: AppSettings
+    @Environment(\.journalStyle) private var style
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var writing: Bool
+    @State private var openedEntry = false
+    @State private var showAI = false
     @State private var instruction = ""
     @State private var draft: MealDraft
     private let initial: MealDraft
@@ -65,10 +70,10 @@ struct MealEditor: View {
                         Button { editing = item } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.name.isEmpty ? "待命名食物" : item.name).foregroundStyle(.primary)
+                                    Text(item.name.isEmpty ? "待命名食物" : item.name).foregroundStyle(Color.primary)
                                     Text("\(item.amount.mealNumber(3)) \(item.basis.unit) · \(item.source.rawValue)")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    if !item.uncertainty.isEmpty { Text(item.uncertainty).font(.caption).foregroundStyle(.secondary) }
+                                        .font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel))
+                                    if !item.uncertainty.isEmpty { Text(item.uncertainty).font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel)) }
                                 }
                                 Spacer()
                                 if item.canConfirm {
@@ -82,7 +87,20 @@ struct MealEditor: View {
                     photoMenu("扫描包装营养标签", icon: "text.viewfinder", mode: .label)
                     Button { editing = .blank() } label: { Label("手动添加食物", systemImage: "square.and.pencil") }
                 } header: { Text("餐中食物") } footer: { Text("点击食物可调整份量，左滑可删除。标签照片仅在本机识别。") }
-                if !showsPhotoFirst { photoSection }
+                if !showsPhotoFirst {
+                    Section {
+                        Button { showAI.toggle() } label: {
+                            HStack {
+                                Label(draft.portions.isEmpty ? "AI 记餐与备注" : "AI 修正与备注", systemImage: "sparkles")
+                                Spacer()
+                                if draft.photo != nil { Image(systemName: "photo") }
+                                if !draft.note.isEmpty { Image(systemName: "note.text") }
+                                Image(systemName: showAI ? "chevron.up" : "chevron.down").font(.caption)
+                            }
+                        }
+                    }
+                    if showAI { photoSection }
+                }
                 if !corrections.isEmpty {
                     Section {
                         Toggle("确认后在本机记住份量修正", isOn: $rememberChanges)
@@ -96,19 +114,11 @@ struct MealEditor: View {
                     }
                 }
                 Section {
-                    let totals = MealTotals(draft.portions)
-                    LabeledContent("已补全食物小计", value: "\(totals.energy.mealNumber()) 千卡")
-                    if draft.portions.contains(where: \.canConfirm) {
-                        Text("蛋白质 \(totals.protein.mealNumber(1)) 克 · 碳水 \(totals.carbs.mealNumber(1)) 克 · 脂肪 \(totals.fat.mealNumber(1)) 克")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if totals.hasRange { LabeledContent("按份量估算", value: "\(totals.low.mealNumber())–\(totals.high.mealNumber()) 千卡") }
-                    Button("确认并计入当日") { save(confirmed: true) }
-                        .disabled(!draft.canConfirm)
                     Button(draft.original?.confirmed == true ? "改为草稿" : "保存草稿") { save(confirmed: false) }
                         .disabled(!canSaveDraft)
                 } footer: { Text("草稿会将未应用的文字保存在本机备注中。确认后才会计入当日汇总。") }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { confirmationBar }
             .disabled(working)
             .overlay {
                 if working {
@@ -118,7 +128,7 @@ struct MealEditor: View {
                     }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
             }
-            .navigationTitle(draft.original == nil ? "记录一餐" : "编辑餐食").navigationBarTitleDisplayMode(.inline)
+            .journalForm().navigationTitle(draft.original == nil ? "记录一餐" : "编辑餐食").navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -126,9 +136,6 @@ struct MealEditor: View {
                         if hasEdits { confirmDiscard = true }
                         else { dismiss() }
                     }.disabled(working)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("确认") { save(confirmed: true) }.disabled(working || !draft.canConfirm)
                 }
             }
             .interactiveDismissDisabled(working || hasEdits)
@@ -157,6 +164,14 @@ struct MealEditor: View {
             }
             .sheet(isPresented: $showEstimates) { estimatesSheet }
             .task {
+                if !openedEntry {
+                    openedEntry = true
+                    if initial.start == .manual && initial.original == nil && !initial.hasContent {
+                        editing = .blank()
+                    } else if initial.start == .text {
+                        writing = true
+                    }
+                }
                 guard draft.start == .photo || draft.start == .label, !offeredCamera else { return }
                 offeredCamera = true
                 purpose = draft.start == .label ? .label : .meal
@@ -195,22 +210,54 @@ struct MealEditor: View {
         draft.hasContent || !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var hasEdits: Bool { hasRecovery || draft.hasChanges(from: initial) || !instruction.isEmpty }
-    private var showsPhotoFirst: Bool { draft.start == .photo || draft.start == .text || draft.photo != nil }
+    private var showsPhotoFirst: Bool { draft.start == .photo || draft.start == .text }
+
+    private var confirmationBar: some View {
+        let totals = MealTotals(draft.portions)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(draft.canConfirm ? "合计" : "已补全") \(totals.energy.mealNumber()) 千卡")
+                    .font(.headline).monospacedDigit()
+                if totals.hasRange {
+                    Text("估算 \(totals.low.mealNumber())–\(totals.high.mealNumber()) 千卡").font(.caption)
+                }
+                if draft.canConfirm {
+                    Text("蛋白质 \(totals.protein.mealNumber(1)) · 碳水 \(totals.carbs.mealNumber(1)) · 脂肪 \(totals.fat.mealNumber(1)) 克")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(draft.portions.isEmpty ? "先添加食物" : "请补齐待核对的食物信息").font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button { save(confirmed: true) } label: {
+                Text("确认记餐").font(.headline)
+                    .padding(.horizontal, 18).frame(minHeight: 48)
+                    .foregroundStyle(draft.canConfirm ? Color.white : Color(uiColor: .secondaryLabel))
+                    .background(draft.canConfirm ? style.onWhite : Color(uiColor: .systemFill), in: Capsule())
+            }.buttonStyle(.plain).disabled(!draft.canConfirm)
+        }.padding(.horizontal, 18).padding(.vertical, 10).background(.regularMaterial)
+    }
 
     private var photoSection: some View {
         Section {
             if let data = draft.photo, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 200)
-                Button("移除餐照", role: .destructive) { draft.photo = nil; recognitionResponse = nil }
             }
             TextField(draft.start == .text && draft.portions.isEmpty ? "例如：一碗米饭、150 克鸡胸肉" : "补充菜名、用油、吃了多少，或纠正识别结果", text: $instruction, axis: .vertical)
-                .lineLimit(2...6)
-            Button { analyze() } label: {
+                .lineLimit(2...6).focused($writing)
+            let ready = (draft.photo != nil && draft.portions.isEmpty) ||
+                !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            Button { writing = false; analyze() } label: {
                 Label(draft.portions.isEmpty ? (draft.photo == nil ? "用文字记餐" : "识别餐照") : "用 AI 修正这餐", systemImage: "sparkles")
-            }.disabled((draft.photo == nil || !draft.portions.isEmpty) &&
-                       instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(ready ? Color.white : Color(uiColor: .secondaryLabel))
+                    .background(ready ? style.onWhite : Color(uiColor: .secondarySystemFill), in: Capsule())
+            }.buttonStyle(.plain).disabled(!ready)
             if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
-            photoMenu("添加餐照", icon: "camera", mode: .meal)
+            if draft.photo != nil {
+                Button("移除餐照", role: .destructive) { draft.photo = nil; recognitionResponse = nil }
+            }
+            photoMenu(draft.photo == nil ? "添加餐照" : "更换餐照", icon: "camera", mode: .meal)
             TextField("本机备注（不发送）", text: $draft.note, axis: .vertical)
             if !draft.note.isEmpty && instruction.isEmpty {
                 Button("复制备注到 AI 输入框") { instruction = draft.note }
@@ -249,7 +296,6 @@ struct MealEditor: View {
     private var estimatesSheet: some View {
         NavigationStack {
             List {
-                if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
                 if let focus = PortionCorrection.reviewFirst(estimates.map(reviewed)) {
                     Section {
                         Label("优先核对 · \(focus.name)", systemImage: "scope").font(.headline)
@@ -291,7 +337,8 @@ struct MealEditor: View {
                 Section {
                     Button("应用到这餐", action: applyEstimates)
                 } footer: { Text("请先核对修改内容。应用后仍可逐项调整，确认餐食后才计入汇总。") }
-            }.navigationTitle("核对 AI 结果").navigationBarTitleDisplayMode(.inline)
+                if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
+            }.journalForm().navigationTitle("核对 AI 结果").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showEstimates = false } } }
         }
     }

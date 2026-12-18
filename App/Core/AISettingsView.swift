@@ -32,7 +32,7 @@ struct AISettingsView: View {
                     LabeledContent("API Key", value: hasKey ? "已保存" : "未设置")
                 }
             } footer: {
-                Text("各服务分别保存模型和密钥。切换立即生效，不会自动转发请求。")
+                Text("模型和密钥分别保存。切换即生效，不自动转发请求。")
             }
             Section {
                 Button { confirmTest = true } label: {
@@ -75,11 +75,11 @@ struct AISettingsView: View {
                         Section("测试图片") {
                             Text("[Banana-Single](https://commons.wikimedia.org/wiki/File:Banana-Single.jpg) · Evan-Amos · 已缩小 · [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)")
                         }
-                    }.navigationTitle("数据发送与隐私说明")
+                    }.journalForm().navigationTitle("数据发送与隐私说明")
                 }
             }
         }
-        .navigationTitle("AI 服务")
+        .journalForm().navigationTitle("AI 服务")
         .disabled(keyTest != nil)
         .onAppear { refreshKeyStatus() }
         .onChange(of: settings.model) { _, _ in resetTest(); refreshKeyStatus() }
@@ -156,7 +156,7 @@ private struct APIKeyEditor: View {
                 }
             }
         }
-        .navigationTitle("API Key")
+        .journalForm().navigationTitle("API Key")
         .modifier(EditActions(changed: !key.isEmpty, canSave: !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
             changeKey(remove: false)
         })
@@ -181,7 +181,7 @@ struct SummarySwitch: View {
     @AppStorage(AIProvider.zhipu.summaryKey) private var shareHealth = false
     @AppStorage(AIProvider.openAI.summaryKey) private var shareOpenAI = false
 
-    static let details = "仅对开启的服务，建议请求可附上近七天体重变化、平均步数、平均活动能量和训练次数。"
+    static let details = "开启后，仅向所选服务附上近七天体重变化、平均步数、平均活动能量和训练次数。"
 
     var body: some View {
         Toggle("允许\(provider.rawValue)使用健康摘要", isOn: provider == .openAI ? $shareOpenAI : $shareHealth)

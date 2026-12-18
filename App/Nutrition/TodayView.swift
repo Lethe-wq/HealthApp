@@ -51,29 +51,21 @@ private struct JournalView: View {
     private var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
     private var calendar: Calendar { .current }
     private var isToday: Bool { calendar.isDateInToday(day) }
-    private var missing: [String] { log.missing }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 21) {
+                VStack(alignment: .leading, spacing: 14) {
                     dateStrip
                     IntakeCard(totals: log.totals, mealCount: log.confirmed.count, day: day) { goalsOpen = true }
                     JournalActions(start: { draft = MealDraft(day: day, start: $0) }, reuse: { copyOpen = true })
-                    if isToday && !complete {
-                        Button { nextMealOpen = true } label: {
-                            HStack {
-                                Label("下一餐吃什么", systemImage: "sparkles").font(.headline)
-                                Spacer()
-                                Text(settings.hasConfirmedGoals ? "按目标搭配" : "选择食材").font(.subheadline)
-                                Image(systemName: "chevron.right").font(.caption)
-                            }.foregroundStyle(style.ink).padding(16)
-                                .background(style.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
-                        }.buttonStyle(.plain)
+                    journal
+                    if !log.confirmed.isEmpty || (isToday && !complete) {
+                        MealAdvice(day: day, log: log, complete: complete, isToday: isToday) {
+                            nextMealOpen = true
+                        }
                     }
                     if isToday { TodayActivity() }
-                    journal
-                    MealAdvice(day: day, log: log, complete: complete)
                 }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 32)
             }
             .background(style.paper).navigationTitle(isToday ? "今日饮食" : "饮食日记")
@@ -151,7 +143,7 @@ private struct JournalView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18).background(card, in: RoundedRectangle(cornerRadius: 16))
             }
-            ForEach(log.entries) { entry in
+            ForEach(log.entries.reversed()) { entry in
                 let meal = entry.meal
                 HStack {
                     Button { draft = MealDraft(meal: meal) } label: {
@@ -188,7 +180,6 @@ private struct JournalView: View {
                     Text("只用完整日计算周报均值。修改已确认餐食后需重新标记。").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(card, in: RoundedRectangle(cornerRadius: 16))
             }
-            if !complete && !missing.isEmpty { Text("\(missing.joined(separator: "、"))尚无已确认记录。").font(.footnote).foregroundStyle(.secondary) }
         }
     }
 
@@ -253,9 +244,12 @@ private struct TodayActivity: View {
 
 // Keep HealthKit publications and AI request state local to the views that use them.
 private struct MealAdvice: View {
+    @Environment(\.journalStyle) private var style
     let day: Date
     let log: MealLog
     let complete: Bool
+    let isToday: Bool
+    let openNextMeal: () -> Void
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
     @State private var errorMessage: String?
@@ -267,11 +261,11 @@ private struct MealAdvice: View {
     private var busy: Bool { adviceTask != nil }
 
     private var totals: MealTotals { log.totals }
-    private var missing: [String] { log.missing }
     private var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
 
-    private var localAdvice: [String] {
-        guard !log.confirmed.isEmpty else { return ["先记下一餐的食物和实际吃下的份量，再查看当天的营养汇总。"] }
+    private func localAdvice(at now: Date) -> [String] {
+        let missing = log.overdue(on: day, now: now)
+        guard !log.confirmed.isEmpty else { return [] }
         var tips: [String] = []
         if !complete && !missing.isEmpty { tips.append("回想\(missing.joined(separator: "、"))是否用餐，有的话把它补进日记。") }
         if settings.hasConfirmedGoals, totals.protein < settings.proteinGoal {
@@ -285,12 +279,25 @@ private struct MealAdvice: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("饮食建议").font(.title2.weight(.bold))
+            if !log.confirmed.isEmpty { Text("饮食建议").font(.title2.bold()) }
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array((aiAdvice.isEmpty ? localAdvice : aiAdvice).enumerated()), id: \.offset) { index, tip in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("\(index + 1)").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
-                        Text(tip).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                if isToday && !complete {
+                    Button(action: openNextMeal) {
+                        HStack {
+                            Label("下一餐吃什么", systemImage: "sparkles").font(.headline)
+                            Spacer()
+                            Text(settings.hasConfirmedGoals ? "按目标搭配" : "选择食材").font(.subheadline)
+                            Image(systemName: "chevron.right").font(.caption)
+                        }.foregroundStyle(style.ink).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if !log.confirmed.isEmpty { Divider() }
+                }
+                TimelineView(.everyMinute) { clock in
+                    ForEach(Array((aiAdvice.isEmpty ? localAdvice(at: clock.date) : aiAdvice).enumerated()), id: \.offset) { _, tip in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(style.tint)
+                            Text(tip).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
                 if !log.confirmed.isEmpty {
@@ -359,29 +366,46 @@ private struct MealAdvice: View {
 }
 
 private struct MealHistory: View {
+    @Environment(\.journalStyle) private var style
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Meal.date, order: .reverse) private var meals: [Meal]
+    @State private var slot: MealSlot?
     let choose: (Meal) -> Void
 
     var body: some View {
         NavigationStack {
-            List(meals) { meal in
+            let visible = meals.filter { slot == nil || $0.slot == slot }
+            List(visible) { meal in
                 let entry = MealLog.Entry(meal)
                 Button {
                     choose(meal)
                     dismiss()
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(meal.date.formatted(date: .abbreviated, time: .omitted)) · \(meal.slotRaw)\(meal.confirmed ? "" : " · 草稿")")
-                        Text(entry.description).font(.footnote).foregroundStyle(.secondary)
-                    }
+                        HStack {
+                            Text("\(meal.date.formatted(date: .abbreviated, time: .omitted)) · \(meal.slotRaw)")
+                            Spacer()
+                            if entry.counted {
+                                Text("\(entry.totals.energy.mealNumber()) 千卡").foregroundStyle(style.ink)
+                            } else {
+                                Text(meal.confirmed ? "待核对" : "草稿").foregroundStyle(.secondary)
+                            }
+                        }.font(.subheadline.bold())
+                        Text(entry.description).font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel))
+                    }.foregroundStyle(Color.primary)
                 }.disabled(!entry.readable)
             }
             .overlay {
-                if meals.isEmpty {
-                    ContentUnavailableView("还没有餐食记录", systemImage: "doc.on.doc",
+                if visible.isEmpty {
+                    ContentUnavailableView("还没有\(slot?.rawValue ?? "餐食")记录", systemImage: "doc.on.doc",
                                            description: Text("记下一餐后，可以在这里复制整餐。"))
                 }
+            }
+            .safeAreaInset(edge: .top) {
+                Picker("筛选餐别", selection: $slot) {
+                    Text("全部").tag(nil as MealSlot?)
+                    ForEach(MealSlot.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8).background(.bar)
             }
             .navigationTitle("选择要复用的餐食").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }

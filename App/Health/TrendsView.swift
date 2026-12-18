@@ -2,7 +2,12 @@ import SwiftUI
 import SwiftData
 import Charts
 
+enum TrendTab: String, CaseIterable {
+    case overview = "总览", food = "饮食", body = "身体", activity = "活动"
+}
+
 struct TrendsView: View {
+    @State private var tab = TrendTab.overview
     @Environment(\.journalStyle) private var style
     @EnvironmentObject private var health: HealthStore
     @Environment(\.modelContext) private var context
@@ -30,58 +35,32 @@ struct TrendsView: View {
         let window = TrendWindow(snapshot: health.snapshot, local: local)
         NavigationStack {
             List {
-                ReportSection(window: window) { showAccess = true }
-                if !health.available {
-                    Section { Label("此设备无法读取 Apple 健康数据。", systemImage: "heart.slash") }
-                } else if health.selected.isEmpty {
-                    Section {
-                        Text("连接 Apple 健康，查看体重、BMI、体脂率、步数和训练等数据。")
-                        Button("选择要读取的数据") { showAccess = true }
+                if tab == .overview || tab == .food {
+                    ReportSection(window: window, overview: tab == .overview)
+                }
+                if tab == .body {
+                    if queryable.contains(.weight) { weightSection }
+                    if !queryable.isDisjoint(with: HealthMetric.bodyMetrics) {
+                        BodyMeasurementsView(enabled: queryable)
                     }
                 }
-                if health.isRequesting || health.isLoading {
-                    ProgressView(health.isRequesting ? "正在等待系统授权…" : "正在读取 Apple 健康…")
-                } else if !health.snapshot.pending.isEmpty {
-                    Section("待完成授权") {
-                        Text("\(names(health.snapshot.pending))尚未完成系统授权。请在系统页面选择要允许的项目，并完成所有确认步骤。")
-                        Button("继续 Apple 健康授权") {
-                            Task { await health.requestAccess(health.selected) }
-                        }
-                    }
+                if tab == .activity {
+                    if !queryable.isDisjoint(with: [.steps, .energy, .restingEnergy]) { activitySection }
+                    workoutSection(window.workouts)
                 }
-                if let message = health.message {
-                    Section {
-                        if !health.snapshot.failed.isEmpty {
-                            Text("\(names(health.snapshot.failed))读取失败")
-                        }
-                        Text(message).foregroundStyle(.secondary)
-                        Button("重新检查") { Task { await health.refresh() } }
-                    }
-                }
-                if !queryable.isDisjoint(with: HealthMetric.bodyMetrics) {
-                    BodyMeasurementsView(enabled: queryable)
-                }
-                if queryable.contains(.weight) {
-                    weightSection
-                }
-                if !queryable.isDisjoint(with: [.steps, .energy, .restingEnergy]) { activitySection }
-                workoutSection(window.workouts)
-                if !health.selected.isEmpty {
-                    Section {
-                        Button("管理健康数据访问") { showAccess = true }
-                            .disabled(health.isRequesting)
-                    } footer: {
-                        let empty = health.snapshot.emptyTypes(in: queryable)
-                        if !empty.isEmpty {
-                            Text("\(names(empty))在查询范围内没有可见记录。请核对「健康」App 中是否有记录，并在头像 → App 和服务 → 食练手记检查读取权限与可见时间范围。")
-                        }
-                    }
-                }
+                accessStatus
             }
+            .id(tab)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Picker("趋势分类", selection: $tab) {
+                    ForEach(TrendTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).padding(.horizontal, 20).padding(.vertical, 8).background(style.paper)
+            }
+            .listSectionSpacing(.compact)
             .scrollContentBackground(.hidden).background(style.paper)
-            .navigationTitle("趋势")
+            .navigationTitle("趋势").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if health.available {
+                if health.available && !needsConnection {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("健康数据") { showAccess = true }.disabled(health.isRequesting)
                     }
@@ -89,7 +68,7 @@ struct TrendsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     if health.isLoading || health.isRequesting {
                         ProgressView().accessibilityLabel("正在读取健康数据")
-                    } else if health.available {
+                    } else if health.available && !needsConnection {
                         Button { Task { await health.refresh() } } label: {
                             Label("刷新健康数据", systemImage: "arrow.clockwise")
                         }
@@ -106,6 +85,59 @@ struct TrendsView: View {
             } message: {
                 Text(saveError ?? "")
             }
+        }
+    }
+
+    private var relevantMetrics: Set<HealthMetric> {
+        switch tab {
+        case .body: return Set(HealthMetric.bodyMetrics).union([.weight])
+        case .activity: return [.steps, .energy, .restingEnergy, .workouts]
+        case .overview: return Set(HealthMetric.allCases)
+        case .food: return []
+        }
+    }
+
+    private var needsConnection: Bool {
+        !relevantMetrics.isEmpty && health.selected.isDisjoint(with: relevantMetrics)
+    }
+
+    @ViewBuilder private var accessStatus: some View {
+        if needsConnection {
+            if health.available {
+                Section {
+                    Button { showAccess = true } label: {
+                        Label("选择健康数据", systemImage: "heart.fill")
+                    }.disabled(health.isRequesting)
+                } footer: {
+                    Text("按需从 Apple 健康读取体重、身体测量或活动记录。")
+                }
+            } else {
+                Section { Label("此设备无法读取 Apple 健康数据。", systemImage: "heart.slash") }
+            }
+        }
+        if health.isRequesting || health.isLoading {
+            ProgressView(health.isRequesting ? "正在等待系统授权…" : "正在读取 Apple 健康…")
+        } else if !health.snapshot.pending.isEmpty {
+            Section("待完成授权") {
+                Text("\(names(health.snapshot.pending))尚未完成系统授权。请在系统页面选择要允许的项目，并完成所有确认步骤。")
+                Button("继续 Apple 健康授权") {
+                    Task { await health.requestAccess(health.selected) }
+                }
+            }
+        }
+        if let message = health.message {
+            Section {
+                if !health.snapshot.failed.isEmpty {
+                    Text("\(names(health.snapshot.failed))读取失败")
+                }
+                Text(message).foregroundStyle(.secondary)
+                Button("重新检查") { Task { await health.refresh() } }
+            }
+        }
+        let empty = health.snapshot.emptyTypes(in: queryable.intersection(relevantMetrics))
+        if !empty.isEmpty && tab != .overview {
+            Text("\(names(empty))暂无可见记录。请在「健康」App 中检查读取权限与可见时间范围。")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 

@@ -190,6 +190,19 @@ struct MealLog {
     let totals: MealTotals
     let missing: [String]
 
+    func overdue(on day: Date, now: Date, calendar: Calendar = .current) -> [String] {
+        switch calendar.compare(day, to: now, toGranularity: .day) {
+        case .orderedAscending: return missing
+        case .orderedDescending: return []
+        case .orderedSame:
+            let hour = calendar.component(.hour, from: now)
+            let cutoffs: [(MealSlot, Int)] = [(.breakfast, 11), (.lunch, 15), (.dinner, 21)]
+            return cutoffs.compactMap { slot, cutoff in
+                hour >= cutoff && missing.contains(slot.rawValue) ? slot.rawValue : nil
+            }
+        }
+    }
+
     init(_ meals: [Meal]) {
         entries = meals.map(Entry.init)
         confirmed = entries.filter(\.counted)

@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 struct FoodPicker: View {
     @Environment(\.journalStyle) private var style
@@ -18,6 +19,8 @@ struct FoodPicker: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(FavoriteFoods.self) private var favorites
+    @Environment(\.modelContext) private var context
+    @State private var recent: [FoodPortion] = []
     @State private var filter = Filter.all
     @State private var search = ""
     @State private var selection = FoodSelection()
@@ -34,6 +37,23 @@ struct FoodPicker: View {
         }
     }
 
+    // Resolve recent portions against current templates so edits and removals take effect.
+    private func pinned(_ foods: [CatalogFood]) -> [CatalogFood] {
+        guard filter == .all, search.isEmpty, !reviewing else { return [] }
+        var seen = Set<String>()
+        var top: [CatalogFood] = []
+        for item in recent {
+            let match = foods.first { food in
+                if let id = item.catalogID { return food.id == id }
+                return food.group == .personal && food.template.name == item.name &&
+                    food.template.basis == item.basis && food.template.values == item.values
+            }
+            if let match, seen.insert(match.id).inserted { top.append(match) }
+            if top.count == 5 { break }
+        }
+        return top
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -45,19 +65,24 @@ struct FoodPicker: View {
                     .padding(.horizontal).padding(.vertical, 8)
                 }
                 let matches = results
+                let recentFoods = pinned(matches)
+                let recentIDs = Set(recentFoods.map(\.id))
+                let stars = filter == .all && search.isEmpty && !reviewing
+                    ? matches.filter { !recentIDs.contains($0.id) && favorites.contains($0.template) } : []
+                let pinnedIDs = recentIDs.union(stars.map(\.id))
                 List {
-                    ForEach([FoodGroup.personal, .mcdonalds, .kfc, .everyday], id: \.self) { group in
-                        let foods = matches.filter { $0.group == group }
+                    if !recentFoods.isEmpty {
+                        Section("最近使用") { ForEach(recentFoods) { foodRow($0) } }
+                    }
+                    if !stars.isEmpty {
+                        Section("我的收藏") { ForEach(stars) { foodRow($0) } }
+                    }
+                    ForEach([FoodGroup.personal, .everyday, .mcdonalds, .kfc], id: \.self) { group in
+                        let foods = matches.filter { $0.group == group && !pinnedIDs.contains($0.id) }
                         if !foods.isEmpty {
                             Section {
                                 ForEach(foods) { food in
                                     foodRow(food)
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            if group == .personal {
-                                                Button("修改", systemImage: "pencil") { editingFood = food.template }
-                                                    .tint(style.onWhite)
-                                            }
-                                        }
                                 }
                             } header: {
                                 Text(group.rawValue).font(.headline).foregroundStyle(.primary)
@@ -94,8 +119,14 @@ struct FoodPicker: View {
                     }
                 }
             }
+            .task {
+                var query = FetchDescriptor<Meal>(predicate: #Predicate { $0.confirmed },
+                                                  sortBy: [SortDescriptor(\.date, order: .reverse)])
+                query.fetchLimit = 20
+                recent = (try? context.fetch(query))?.flatMap(\.portions) ?? []
+            }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "搜麦香鸡、笋卷、KFC、鸡蛋…")
+                        prompt: "搜索食物、食材或品牌")
             .onChange(of: search) { _, _ in reviewing = false }
             .navigationTitle(reviewing ? "已选食物" : "常用食物")
             .navigationBarTitleDisplayMode(.inline)
@@ -166,11 +197,11 @@ struct FoodPicker: View {
             .accessibilityLabel((starred ? "取消收藏" : "收藏") + food.title)
             Button { selection.add(food) } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(food.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    Text(food.template.name).font(.body.weight(.medium)).foregroundStyle(Color.primary)
                     Text("\((item.total.energyKcal ?? 0).mealNumber()) 千卡 / \(item.amount.mealNumber(2)) \(item.basis.unit)")
                         .font(.subheadline).monospacedDigit()
                     Text("蛋白质 \((item.total.protein ?? 0).mealNumber(1)) 克 · \(item.source.rawValue)")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel))
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -191,6 +222,11 @@ struct FoodPicker: View {
             }.accessibilityLabel("增加\(food.title)")
         }
         .buttonStyle(.borderless)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if food.group == .personal {
+                Button("修改", systemImage: "pencil") { editingFood = food.template }.tint(style.onWhite)
+            }
+        }
         .listRowInsets(EdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 12))
     }
 }

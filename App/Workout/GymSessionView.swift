@@ -27,32 +27,9 @@ struct GymSessionView: View {
                     Text(session.title).font(.headline)
                     Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
                         .foregroundStyle(.secondary).font(.caption)
-                    TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                        HStack {
-                            Label(clock(session.elapsed(at: timeline.date)), systemImage: "timer")
-                            Spacer()
-                            Text("已完成 \(completedCount) 组")
-                        }
-                        .font(.subheadline.weight(.medium)).monospacedDigit()
-                        if let end = session.restUntil, end > timeline.date {
-                            HStack {
-                                Label("组间休息 \(clock(ceil(end.timeIntervalSince(timeline.date))))", systemImage: "hourglass")
-                                    .monospacedDigit().font(.subheadline.bold())
-                                Spacer()
-                                Button("跳过") { session.restUntil = nil; save() }
-                                    .font(.caption).buttonStyle(.borderless)
-                            }
-                            .foregroundStyle(style.tint)
-                        }
-                    }
-                    if !finished {
-                        Button {
-                            editing = false
-                            if paused { session.resume() } else { session.pause() }
-                            save()
-                        } label: {
-                            Label(paused ? "继续训练" : "暂停训练", systemImage: paused ? "play.fill" : "pause.fill")
-                        }.buttonStyle(.bordered)
+                    if finished {
+                        LabeledContent(clock(session.durationSeconds), value: "已完成 \(completedCount) 组")
+                            .font(.subheadline.bold()).monospacedDigit()
                     }
                 }.padding(.vertical, 4)
             }
@@ -74,6 +51,13 @@ struct GymSessionView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !finished {
+                statusBar(completed: completedCount, total: blocks.reduce(0) { $0 + $1.goal.sets })
+            }
+        }
+        .scrollContentBackground(.hidden).background(style.paper)
+        .listSectionSpacing(.compact)
         .navigationTitle(finished ? "训练详情" : (paused ? "已暂停" : "训练中"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: exercises) {
@@ -106,6 +90,37 @@ struct GymSessionView: View {
         } message: { Text(errorMessage ?? "") }
         .onChange(of: phase) { _, newPhase in
             if newPhase != .active && context.hasChanges { save() }
+        }
+    }
+
+    private func statusBar(completed: Int, total: Int) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { time in
+            VStack(spacing: 8) {
+                HStack {
+                    Label(clock(session.elapsed(at: time.date)), systemImage: "timer")
+                    Spacer()
+                    Text("\(completed) / \(total) 组")
+                    Spacer()
+                    Button {
+                        editing = false
+                        if paused { session.resume() } else { session.pause() }
+                        save()
+                    } label: {
+                        Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
+                            .frame(minHeight: 30)
+                    }.buttonStyle(.bordered).accessibilityLabel(paused ? "继续训练" : "暂停训练")
+                }
+                if let end = session.restUntil, end > time.date {
+                    HStack {
+                        Label("组间休息 \(clock(ceil(end.timeIntervalSince(time.date))))", systemImage: "hourglass")
+                        Spacer()
+                        Button("跳过") { session.restUntil = nil; save() }.frame(minHeight: 32)
+                    }.foregroundStyle(style.ink)
+                }
+                ProgressView(value: Double(completed), total: Double(max(1, total)))
+                    .accessibilityLabel("训练进度")
+            }.font(.subheadline.bold()).monospacedDigit()
+                .padding(.horizontal, 20).padding(.bottom, 10).background(style.paper)
         }
     }
 

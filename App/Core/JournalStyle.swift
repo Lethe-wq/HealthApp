@@ -54,3 +54,16 @@ struct JournalAppearance: ViewModifier {
         content.environment(\.journalStyle, style).tint(style.tint)
     }
 }
+
+private struct JournalForm: ViewModifier {
+    @Environment(\.journalStyle) private var style
+
+    func body(content: Content) -> some View {
+        content.scrollContentBackground(.hidden).background(style.paper)
+            .listSectionSpacing(.compact)
+    }
+}
+
+extension View {
+    func journalForm() -> some View { modifier(JournalForm()) }
+}

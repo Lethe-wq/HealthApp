@@ -3,12 +3,47 @@ import SwiftUI
 /// A direct entry from onboarding or the weekly report needs its own navigation bar.
 struct GoalSheet: View {
     @EnvironmentObject private var settings: AppSettings
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.journalStyle) private var style
     var firstLaunch = false
 
     var body: some View {
         NavigationStack {
-            ProfileEditor(page: firstLaunch ? .setup : .goals, profile: settings.profile, sheetRoot: true)
+            if firstLaunch {
+                List {
+                    Section {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Image(systemName: "fork.knife.circle.fill").font(.largeTitle).foregroundStyle(style.highlight)
+                            Text("从第一餐开始").font(.title.bold())
+                            Text("设置目标后，首页会显示剩余热量和营养进度。也可以先记餐，稍后再设置。")
+                                .font(.subheadline)
+                        }.padding(.vertical, 12).foregroundStyle(.white).listRowBackground(style.hero)
+                    }
+                    Section("选择目标设置方式") {
+                        option("自动估算", symbol: "function", detail: "根据身体资料和活动水平计算建议值", manual: false)
+                        option("手动填写", symbol: "square.and.pencil", detail: "直接填写每日热量和蛋白质目标", manual: true)
+                    }
+                    Button("稍后设置") { dismiss() }.frame(maxWidth: .infinity)
+                }.journalForm().navigationTitle("设置每日目标").navigationBarTitleDisplayMode(.inline)
+            } else {
+                ProfileEditor(page: .goals, profile: settings.profile, sheetRoot: true)
+            }
         }
+    }
+
+    private func option(_ title: String, symbol: String, detail: String, manual: Bool) -> some View {
+        NavigationLink {
+            ProfileEditor(page: .setup, profile: settings.profile, manualSetup: manual, onSaved: { dismiss() })
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: symbol).font(.title3).foregroundStyle(style.ink)
+                    .frame(width: 40, height: 40).background(style.tint.opacity(0.1), in: Circle())
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical, 8)
+        }.accessibilityLabel(title).accessibilityHint(detail)
     }
 }
 
@@ -75,20 +110,31 @@ struct ProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
     let page: Page
     let sheetRoot: Bool
+    let manualSetup: Bool
+    let onSaved: (() -> Void)?
     @State private var draft: GoalDraft
     @State private var pending: GoalSaveRequest?
     @State private var note: String?
     @State private var showProfile: Bool
     @FocusState private var editing: Bool
 
-    init(page: Page, profile: PersonalGoals, sheetRoot: Bool = false) {
+    init(page: Page, profile: PersonalGoals, sheetRoot: Bool = false,
+         manualSetup: Bool = false, onSaved: (() -> Void)? = nil) {
+        self.manualSetup = manualSetup
+        self.onSaved = onSaved
         self.sheetRoot = sheetRoot
         self.page = page
-        _draft = State(initialValue: GoalDraft(profile))
+        var initial = GoalDraft(profile)
+        if manualSetup { initial.method = .manual }
+        _draft = State(initialValue: initial)
         _showProfile = State(initialValue: page == .setup || (!profile.confirmed && profile.weight.isEmpty))
     }
 
-    private var changed: Bool { draft != GoalDraft(settings.profile) }
+    private var changed: Bool {
+        var initial = GoalDraft(settings.profile)
+        if manualSetup { initial.method = .manual }
+        return draft != initial
+    }
     private var editsGoal: Bool { page == .goals || page == .setup }
 
     var body: some View {
@@ -133,9 +179,10 @@ struct ProfileEditor: View {
                 goalFields
             }
         }
-        .navigationTitle(page.rawValue)
+        .journalForm()
+        .navigationTitle(page == .setup ? (manualSetup ? "手动填写" : "自动估算") : page.rawValue)
         .modifier(EditActions(changed: changed, sheetRoot: sheetRoot,
-                              cancelTitle: page == .setup ? "稍后设置" : "取消",
+                              cancelTitle: "取消",
                               canSave: editsGoal || changed, save: save))
         .onChange(of: settings.profile) { _, value in draft = GoalDraft(value) }
         .confirmationDialog(pending?.primary.confirmed == false ? "停用每日目标？" : "确认每日基础目标", isPresented: Binding(
@@ -174,7 +221,7 @@ struct ProfileEditor: View {
         Section {
             preview.listRowBackground(style.hero)
         }
-        if page == .setup || draft.method != .manual || showProfile {
+        if !manualSetup && (page == .setup || draft.method != .manual || showProfile) {
             Section {
                 DisclosureGroup("个人资料", isExpanded: $showProfile) { profileFields }
             }
@@ -187,33 +234,35 @@ struct ProfileEditor: View {
                 Text("减脂").tag(GoalDirection.gradual)
                 Text("维持体重").tag(GoalDirection.maintain)
             }.pickerStyle(.segmented)
-            field("目标体重（千克，可选）", text: $draft.targetWeight)
+            field("目标体重（千克）", text: $draft.targetWeight, placeholder: "选填")
             if let kg = Double(draft.targetWeight), let cm = Double(draft.profile.height),
                (100...240).contains(cm), kg / pow(cm / 100, 2) < 18.5 {
                 Text("按已填身高计算，目标体重对应的 BMI 偏低，请核对。")
                     .font(.footnote).foregroundStyle(.orange)
             }
         }
-        Section {
-            Picker("计算方式", selection: $draft.method) {
-                if draft.profile.direction == .gradual {
-                    Text("按每周期望减重").tag(GoalDraft.Method.weekly)
+        if !manualSetup {
+            Section {
+                Picker("计算方式", selection: $draft.method) {
+                    if draft.profile.direction == .gradual {
+                        Text("按每周期望减重").tag(GoalDraft.Method.weekly)
+                    }
+                    Text(draft.profile.direction == .gradual ? "按维持热量的 90% 估算" : "按维持热量估算")
+                        .tag(GoalDraft.Method.formula)
+                    if page != .setup { Text("手动设置热量").tag(GoalDraft.Method.manual) }
+                }.pickerStyle(.inline).labelsHidden()
+                .onChange(of: draft.method) { _, method in
+                    if method == .weekly {
+                        draft.weeklyOverride = false
+                        if draft.weeklyLoss.isEmpty { draft.weeklyLoss = "0.3" }
+                    }
                 }
-                Text(draft.profile.direction == .gradual ? "按维持热量的 90% 估算" : "按维持热量估算")
-                    .tag(GoalDraft.Method.formula)
-                Text("手动设置热量").tag(GoalDraft.Method.manual)
-            }.pickerStyle(.inline).labelsHidden()
-            .onChange(of: draft.method) { _, method in
-                if method == .weekly {
-                    draft.weeklyOverride = false
-                    if draft.weeklyLoss.isEmpty { draft.weeklyLoss = "0.3" }
+            } header: {
+                Text("计算方式")
+            } footer: {
+                if settings.profile.usesWeeklyGoal && !draft.usePace {
+                    Text("保存后将停用按周减重计划及其自定义缺口上限。")
                 }
-            }
-        } header: {
-            Text("计算方式")
-        } footer: {
-            if settings.profile.usesWeeklyGoal && !draft.usePace {
-                Text("保存后将停用按周减重计划及其自定义缺口上限。")
             }
         }
         if draft.usePace { weeklyFields }
@@ -230,7 +279,7 @@ struct ProfileEditor: View {
                 Text("留空时按体重估算。保存后可在「营养素目标」调整。")
             }
         }
-        Section { explanation }
+        if !manualSetup { Section { explanation } }
         if settings.profile.confirmed {
             Section {
                 Button("停用每日目标", role: .destructive) {
@@ -385,7 +434,7 @@ struct ProfileEditor: View {
     private func persist(_ next: PersonalGoals) {
         do {
             try settings.save(next)
-            dismiss()
+            if let onSaved { onSaved() } else { dismiss() }
         } catch { note = error.localizedDescription }
     }
 

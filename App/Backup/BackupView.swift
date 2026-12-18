@@ -37,8 +37,12 @@ struct BackupView: View {
                 Button("导出 JSON 备份", systemImage: "square.and.arrow.up") { export(.json) }
                 Button("导出饮食明细 CSV", systemImage: "tablecells") { export(.commaSeparatedText) }
                 NavigationLink("管理餐照占用") { PhotoStorage() }
+                DisclosureGroup("备份包含哪些内容") {
+                    Text("JSON 包含餐食、草稿、收藏、饮食设置、完整日、训练计划和训练记录。CSV 仅含已确认食物。")
+                        .font(.subheadline)
+                }
             } header: { Text("导出到文件") } footer: {
-                Text("JSON 包含餐食、草稿、收藏、饮食设置、完整日、训练计划和训练记录。CSV 仅含已确认食物。文件未加密，请妥善保管。密钥、健康授权和 Apple 健康原始数据均不导出。")
+                Text("文件未加密，请妥善保管。不导出密钥、健康授权或 Apple 健康原始数据。")
             }
             Section {
                 Button("选择 JSON 备份", systemImage: "doc.badge.plus") { importing = true }
@@ -62,7 +66,7 @@ struct BackupView: View {
             }
             if working { ProgressView("正在处理…") }
         }
-        .navigationTitle("备份与恢复")
+        .journalForm().navigationTitle("备份与恢复")
         .disabled(working)
         .fileExporter(isPresented: $exporting, document: file, contentType: format,
                       defaultFilename: "食练手记-\(MealAdviceContext.localDate(.now))") { result in
@@ -150,7 +154,7 @@ private struct PhotoStorage: View {
                     Button("移除照片", role: .destructive) { removing = entry }
                 }
             }
-        }.navigationTitle("餐照占用")
+        }.journalForm().navigationTitle("餐照占用")
         .confirmationDialog("仅移除本机记录中的照片，保留餐食信息？", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), titleVisibility: .visible, presenting: removing) { meal in

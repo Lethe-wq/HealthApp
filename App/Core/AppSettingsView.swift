@@ -186,7 +186,7 @@ private struct PortionMemoryView: View {
             if !settings.corrections.isEmpty {
                 Button("清空纠错记录", role: .destructive) { deletingAll = true }
             }
-        }.navigationTitle("份量纠错记录")
+        }.journalForm().navigationTitle("份量纠错记录")
             .confirmationDialog("清空所有纠错记录？已保存的餐食不受影响。", isPresented: $deletingAll, titleVisibility: .visible) {
                 Button("清空", role: .destructive) { settings.forget(Set(settings.corrections.map(\.id))) }
             }

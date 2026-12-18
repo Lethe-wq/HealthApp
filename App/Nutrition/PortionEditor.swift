@@ -141,7 +141,7 @@ struct PortionEditor: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .journalForm().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .alert("未能保存常用食物", isPresented: $saveFailed) {
                 Button("好") {}
             } message: { Text("请检查是否已有完全相同的食物，并核对份量和营养值。") }

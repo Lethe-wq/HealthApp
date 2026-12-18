@@ -29,7 +29,7 @@ struct BudgetSettingsView: View {
                 NavigationLink("Apple 健康") { HealthSettingsView() }
             }
         }
-        .navigationTitle("热量预算")
+        .journalForm().navigationTitle("热量预算")
     }
 
     private var budgetMode: some View {

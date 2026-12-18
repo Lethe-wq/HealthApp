@@ -3,29 +3,21 @@ import SwiftUI
 struct MaintenanceComparisonSection: View {
     @Environment(\.journalStyle) private var style
     let report: JournalReport
-    var openHealthAccess: (() -> Void)?
+    @State private var expanded = false
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var health: HealthStore
 
     var body: some View {
         let formula = report.formulaEstimate(profile: settings.profile)
         Section {
-            source("公式估算", symbol: "function", value: formula?.maintenance, note: formulaNote(formula))
-            source("Apple 健康", symbol: "heart.fill", value: report.healthEnergy?.total, note: healthNote)
-            source("饮食与体重反推", symbol: "chart.line.uptrend.xyaxis",
-                   value: observed, note: recordsNote(formula))
-            if let openHealthAccess, health.available, !HealthMetric.energyMetrics.isSubset(of: health.selected) {
-                Button("选择要读取的能量数据", action: openHealthAccess)
-                    .disabled(health.isRequesting)
+            DisclosureGroup("每日维持热量估算", isExpanded: $expanded) {
+                source("公式估算", symbol: "function", value: formula?.maintenance, note: formulaNote(formula))
+                source("Apple 健康", symbol: "heart.fill", value: report.healthEnergy?.total, note: healthNote)
+                source("饮食与体重反推", symbol: "chart.line.uptrend.xyaxis",
+                       value: observed, note: recordsNote(formula))
+                Text("单位为千卡／天。健康数据取截至昨天的 14 天，仅统计两项能量均有记录的日期。三种结果独立计算。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-        } header: {
-            HStack {
-                Text("每日维持热量")
-                Spacer()
-                Text("千卡／天").fontWeight(.regular)
-            }
-        } footer: {
-            Text("Apple 健康取截至昨天的 14 天，仅统计两项能量都有记录的日期。三种估算分别计算，不相加。")
         }
     }
 

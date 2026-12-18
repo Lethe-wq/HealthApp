@@ -29,7 +29,7 @@ struct HealthSettingsView: View {
                 Text(SummarySwitch.details)
             }
         }
-        .navigationTitle("Apple 健康")
+        .journalForm().navigationTitle("Apple 健康")
         .modifier(HealthAccessPresenter(isPresented: $showAccess))
     }
 }
@@ -67,10 +67,16 @@ private struct HealthAccessSheet: View {
                         }))
                     }
                 } footer: {
-                    Text("动态预算需要活动能量。加选静息能量可估算日均消耗，选择体重可结合饮食记录校准。请在系统页面确认授权。动态预算、静息能量、维持热量估算和身体测量指标（BMI、体脂率、去脂体重、腰围、身高）不加入 AI 摘要。")
+                    Text("点「应用」后请在系统页面确认。向 AI 分享摘要需另行开启。")
+                }
+                Section {
+                    DisclosureGroup("如何选择健康数据") {
+                        Text("动态预算需要活动能量。加选静息能量可估算日均消耗，体重可用于饮食记录校准。")
+                        Text("动态预算、静息能量、维持热量估算及身体测量指标不加入 AI 摘要。")
+                    }.font(.subheadline)
                 }
             }
-            .navigationTitle("健康数据访问")
+            .journalForm().navigationTitle("健康数据访问")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

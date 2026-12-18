@@ -111,7 +111,7 @@ struct NextMealView: View {
                     Text("本机暂无匹配的组合。可以调整食材，或让 AI 根据偏好搭配。").foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("下一餐吃什么").navigationBarTitleDisplayMode(.inline)
+            .journalForm().navigationTitle("下一餐吃什么").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .onChange(of: slot, initial: true) { _, _ in reset() }
             .onChange(of: selected) { _, _ in reset() }
