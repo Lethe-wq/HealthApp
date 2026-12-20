@@ -119,37 +119,18 @@ final class HealthStore: ObservableObject {
         isLoading = true
         var next = HealthSnapshot()
         var issue = requestError
-        for metric in HealthMetric.allCases where selected.contains(metric) {
+        let week = next.week
+        let metrics = HealthMetric.allCases.filter(selected.contains)
+        // Bound simultaneous HealthKit reads. Only the parent mutates the snapshot.
+        for start in stride(from: 0, to: metrics.count, by: 3) {
             guard generation == token else { return }
-            // Check each type separately so new choices don't hide working types.
-            let status = try? await store.statusForAuthorizationRequest(toShare: [], read: [metric.objectType])
-            guard generation == token else { return }
-            if status == .shouldRequest {
-                next.pending.insert(metric)
-                continue
-            }
-            do {
-                switch metric {
-                case .steps:
-                    next.steps = try await totals(.stepCount, unit: .count(), week: next.week)
-                case .energy:
-                    next.energy = try await totals(.activeEnergyBurned, unit: .kilocalorie(), week: next.week)
-                case .restingEnergy:
-                    next.restingEnergy = try await totals(.basalEnergyBurned, unit: .kilocalorie(), week: next.week)
-                case .weight:
-                    next.weights = try await weights(week: next.week)
-                case .workouts:
-                    next.workouts = try await workouts(week: next.week)
-                case .bmi, .bodyFat, .leanMass, .waist, .height:
-                    next.bodyReadings[metric] = try await bodyReadings(metric, now: next.week.now)
+            await withTaskGroup(of: MetricResult.self) { group in
+                for metric in metrics.dropFirst(start).prefix(3) {
+                    group.addTask { await self.read(metric, week: week, token: token) }
                 }
-            } catch {
-                switch (error as? HKError)?.code {
-                case .errorNoData: break
-                case .errorAuthorizationNotDetermined: next.pending.insert(metric)
-                default:
-                    next.failed.insert(metric)
-                    issue = issue ?? Self.explanation(error, requesting: false)
+                for await result in group {
+                    next.apply(result)
+                    if case .failed(_, let reason) = result { issue = issue ?? reason }
                 }
             }
         }
@@ -158,6 +139,43 @@ final class HealthStore: ObservableObject {
         if !Task.isCancelled {
             snapshot = next
             message = issue
+        }
+    }
+
+    // Loading a past report must not replace the live snapshot or change sharing permissions.
+    func reportSnapshot(for week: HealthWeek) async -> HealthSnapshot {
+        var result = HealthSnapshot(week: week)
+        guard available, isForeground, !isRequesting else { return result }
+        let token = generation
+        for metric in [HealthMetric.weight, .steps, .workouts] where selected.contains(metric) {
+            let value = await read(metric, week: week, token: token, weightDays: 14)
+            guard token == generation, !Task.isCancelled, isForeground else { return HealthSnapshot(week: week) }
+            result.apply(value)
+        }
+        return result
+    }
+
+    private func read(_ metric: HealthMetric, week: HealthWeek, token: UUID, weightDays: Int = 90) async -> MetricResult {
+        guard !Task.isCancelled, generation == token else { return .empty }
+        let status = try? await store.statusForAuthorizationRequest(toShare: [], read: [metric.objectType])
+        guard !Task.isCancelled, generation == token else { return .empty }
+        if status == .shouldRequest { return .pending(metric) }
+        do {
+            switch metric {
+            case .steps: return .steps(try await totals(.stepCount, unit: .count(), week: week))
+            case .energy: return .energy(try await totals(.activeEnergyBurned, unit: .kilocalorie(), week: week))
+            case .restingEnergy: return .resting(try await totals(.basalEnergyBurned, unit: .kilocalorie(), week: week))
+            case .weight: return .weights(try await weights(week: week, days: weightDays))
+            case .workouts: return .workouts(try await workouts(week: week))
+            case .bmi, .bodyFat, .leanMass, .waist, .height:
+                return .body(metric, try await bodyReadings(metric, now: week.now))
+            }
+        } catch {
+            switch (error as? HKError)?.code {
+            case .errorNoData: return .empty
+            case .errorAuthorizationNotDetermined: return .pending(metric)
+            default: return .failed(metric, Self.explanation(error, requesting: false))
+            }
         }
     }
 
@@ -195,8 +213,8 @@ final class HealthStore: ObservableObject {
         return result
     }
 
-    private func weights(week: HealthWeek) async throws -> [WeightReading] {
-        let start = week.calendar.date(byAdding: .day, value: -89, to: week.today)!
+    private func weights(week: HealthWeek, days: Int) async throws -> [WeightReading] {
+        let start = week.calendar.date(byAdding: .day, value: 1 - days, to: week.today)!
         let window = HKQuery.predicateForSamples(withStart: start, end: week.now, options: .strictStartDate)
         let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: HKQuantityType(.bodyMass), predicate: window)],
                                             sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)])

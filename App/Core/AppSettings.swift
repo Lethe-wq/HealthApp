@@ -104,9 +104,30 @@ final class AppSettings: ObservableObject {
         model = next.models.contains(prior) ? prior : next.models[0]
     }
     @Published private(set) var corrections: [PortionCorrection]
+    @Published var targets: [String: DayTarget] {
+        didSet { persist(targets, key: "dayTargets") }
+    }
+    @Published var weeklyReviews: [String: SavedWeeklyReview] {
+        didSet { persist(weeklyReviews, key: "weeklyReviews") }
+    }
+    @Published var samples: [EstimateSample] {
+        didSet { persist(samples, key: "estimateSamples") }
+    }
+    @Published var vessels: [Vessel] {
+        didSet { persist(vessels, key: "mealVessels") }
+    }
+    private func persist<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    }
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        weeklyReviews = defaults.data(forKey: "weeklyReviews").flatMap {
+            try? JSONDecoder().decode([String: SavedWeeklyReview].self, from: $0)
+        } ?? [:]
+        targets = defaults.data(forKey: "dayTargets").flatMap { try? JSONDecoder().decode([String: DayTarget].self, from: $0) } ?? [:]
+        samples = defaults.data(forKey: "estimateSamples").flatMap { try? JSONDecoder().decode([EstimateSample].self, from: $0) } ?? []
+        vessels = defaults.data(forKey: "mealVessels").flatMap { try? JSONDecoder().decode([Vessel].self, from: $0) } ?? []
         theme = JournalTheme(rawValue: defaults.string(forKey: "journalTheme") ?? "") ?? .pine
         budgetMode = BudgetMode(rawValue: defaults.string(forKey: "calorieBudgetMode") ?? "") ?? .fixed
         corrections = defaults.data(forKey: "portionCorrections")

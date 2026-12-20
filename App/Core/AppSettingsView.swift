@@ -53,6 +53,11 @@ struct AppSettingsView: View {
                     SettingsRow("份量纠错记录", "scalemass.fill", .blue, "\(settings.corrections.count) 项")
                 }
                 NavigationLink {
+                    PersonalizationView()
+                } label: {
+                    SettingsRow("餐具与识别统计", "cup.and.saucer.fill", style.ink, "\(settings.samples.count) 项")
+                }
+                NavigationLink {
                     HealthSettingsView()
                 } label: {
                     SettingsRow("Apple 健康", "heart.fill", .pink,

@@ -91,11 +91,7 @@ struct JournalArchive: Codable {
     func validate() throws {
         func unique(_ ids: [UUID]) -> Bool { Set(ids).count == ids.count }
         func dateOK(_ date: Date) -> Bool { abs(date.timeIntervalSince1970) < 100_000_000_000 }
-        func validFood(_ item: FoodPortion) -> Bool {
-            let numbers = [item.amount, item.amountLow, item.amountHigh, item.values.energyKcal,
-                           item.values.protein, item.values.carbs, item.values.fat]
-            return numbers.compactMap { $0 }.allSatisfy { (0...10_000_000).contains($0) }
-        }
+
         guard version == 1, dateOK(created), unique(meals.map(\.id)), unique(plans.map(\.id)),
               unique(sessions.map(\.id)), unique(bookmarks.personal.map(\.id)),
               (0...10000).contains(profile.calories), (0...1000).contains(profile.protein),
@@ -103,11 +99,15 @@ struct JournalArchive: Codable {
               profile.customMacros.map({ profile.confirmed && $0.valid }) ?? true,
               profile.validWeeklySettings,
               profile.targetWeight.map({ (30...300).contains($0) }) ?? true,
-              bookmarks.personal.allSatisfy({ validFood($0) && $0.canConfirm && $0.catalogID == nil }),
+              bookmarks.personal.allSatisfy({ $0.canConfirm && $0.catalogID == nil }),
+              unique((bookmarks.templates ?? []).map(\.id)), (bookmarks.templates ?? []).allSatisfy(\.valid),
               sessions.filter({ $0.end == nil }).count <= 1 else { throw ArchiveIssue.invalid }
 
         for meal in meals {
-            guard dateOK(meal.date), unique(meal.portions.map(\.id)), meal.portions.allSatisfy(validFood),
+            if let item = meal.portions.first(where: { !$0.storable }) {
+                throw MealSaveError.invalidFood("\(MealAdviceContext.localDate(meal.date)) \(meal.slot.rawValue) · \(item.name)")
+            }
+            guard dateOK(meal.date), unique(meal.portions.map(\.id)),
                   !meal.confirmed || (!meal.portions.isEmpty && meal.portions.allSatisfy(\.canConfirm)),
                   meal.photo.map({ $0.starts(with: [0xff,0xd8,0xff]) }) ?? true else { throw ArchiveIssue.invalid }
         }

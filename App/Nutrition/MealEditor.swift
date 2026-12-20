@@ -3,7 +3,7 @@ import PhotosUI
 import SwiftData
 import SwiftUI
 
-private enum PhotoPurpose: String, Identifiable { case meal, label; var id: Self { self } }
+private enum PhotoPurpose: String, Identifiable { case meal, after, label; var id: Self { self } }
 
 struct MealEditor: View {
     @Environment(\.dismiss) private var dismiss
@@ -12,6 +12,14 @@ struct MealEditor: View {
     @Environment(\.journalStyle) private var style
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var writing: Bool
+    @Environment(FavoriteFoods.self) private var favorites
+    @State private var singleServing: [FoodPortion]?
+    @State private var afterPhoto: Data?
+    @State private var showVessels = false
+    @State private var matched: Set<UUID> = []
+    @State private var comparison: [UUID: FoodPortion] = [:]
+    @State private var sampleModel = ""
+    @State private var collectSamples = false
     @State private var openedEntry = false
     @State private var showAI = false
     @State private var instruction = ""
@@ -66,6 +74,19 @@ struct MealEditor: View {
                 }
                 if showsPhotoFirst { photoSection }
                 Section {
+                    if !draft.portions.isEmpty {
+                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                        layout {
+                            Text("整餐份量").font(.subheadline.weight(.medium))
+                            ForEach([0.5, 1, 2], id: \.self) { amount in
+                                Button { setServings(amount) } label: {
+                                    Text(amount == 0.5 ? "半份" : amount == 1 ? "一份" : "两份")
+                                        .frame(maxWidth: .infinity)
+                                }.buttonStyle(.bordered).font(.subheadline)
+                                    .tint(servings == amount ? style.tint : .secondary)
+                            }
+                        }
+                    }
                     ForEach(draft.portions) { item in
                         Button { editing = item } label: {
                             HStack {
@@ -81,8 +102,8 @@ struct MealEditor: View {
                                 } else { Text("待补全").font(.footnote).foregroundStyle(.orange) }
                                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                             }
-                        }.swipeActions { Button("删除", role: .destructive) { draft.portions.removeAll { $0.id == item.id } } }
-                    }.onDelete { draft.portions.remove(atOffsets: $0) }
+                        }.swipeActions { Button("删除", role: .destructive) { singleServing = nil; draft.portions.removeAll { $0.id == item.id } } }
+                    }.onDelete { singleServing = nil; draft.portions.remove(atOffsets: $0) }
                     Button { showLibrary = true } label: { Label("从常用食物添加", systemImage: "fork.knife.circle") }
                     photoMenu("扫描包装营养标签", icon: "text.viewfinder", mode: .label)
                     Button { editing = .blank() } label: { Label("手动添加食物", systemImage: "square.and.pencil") }
@@ -100,6 +121,13 @@ struct MealEditor: View {
                         }
                     }
                     if showAI { photoSection }
+                }
+                if !comparison.isEmpty {
+                    Section {
+                        Toggle("保存本次 AI 份量对照", isOn: $collectSamples)
+                    } footer: {
+                        Text("确认后在本机对比最近一次应用的 AI 估算与最终份量。可在设置中查看和清除。")
+                    }
                 }
                 if !corrections.isEmpty {
                     Section {
@@ -152,14 +180,25 @@ struct MealEditor: View {
             .sheet(item: $editing) { item in
                 let isManual = item.source == .manual && !draft.portions.contains { $0.id == item.id }
                 PortionEditor(food: item, purpose: isManual ? .manual : .meal) { saved in
+                    singleServing = nil
                     if let i = draft.portions.firstIndex(where: { $0.id == saved.id }) { draft.portions[i] = saved }
                     else { draft.portions.append(saved) }
                 }
             }
             .sheet(isPresented: $showLibrary) {
                 FoodPicker { items in
+                    singleServing = nil
                     draft.addFoods(items)
                     showLibrary = false
+                }
+            }
+            .sheet(isPresented: $showVessels) {
+                NavigationStack {
+                    VesselList { vessel in
+                        instruction += (instruction.isEmpty ? "" : "\n") + vessel.description
+                        showVessels = false
+                    }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showVessels = false } } }
                 }
             }
             .sheet(isPresented: $showEstimates) { estimatesSheet }
@@ -204,12 +243,23 @@ struct MealEditor: View {
         }
     }
 
+    private var servings: Double {
+        guard let initial = singleServing?.first?.amount, initial > 0, let item = draft.portions.first else { return 1 }
+        return item.amount / initial
+    }
+
+    private func setServings(_ factor: Double) {
+        if singleServing == nil { singleServing = draft.portions }
+        draft.portions = singleServing ?? draft.portions
+        draft.scale(by: factor)
+    }
+
     private var meals: MealService { MealService(context: context, settings: settings) }
 
     private var canSaveDraft: Bool {
         draft.hasContent || !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    private var hasEdits: Bool { hasRecovery || draft.hasChanges(from: initial) || !instruction.isEmpty }
+    private var hasEdits: Bool { hasRecovery || afterPhoto != nil || draft.hasChanges(from: initial) || !instruction.isEmpty }
     private var showsPhotoFirst: Bool { draft.start == .photo || draft.start == .text }
 
     private var confirmationBar: some View {
@@ -241,10 +291,30 @@ struct MealEditor: View {
     private var photoSection: some View {
         Section {
             if let data = draft.photo, let image = UIImage(data: data) {
-                Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 200)
+                HStack {
+                    VStack {
+                        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 180)
+                        if afterPhoto != nil { Text("餐前").font(.caption) }
+                    }
+                    if let afterPhoto, let after = UIImage(data: afterPhoto) {
+                        VStack {
+                            Image(uiImage: after).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 180)
+                            Text("餐后 · 仅本次").font(.caption)
+                        }
+                    }
+                }
+                photoMenu(afterPhoto == nil ? "添加餐后照片" : "更换餐后照片", icon: "photo.on.rectangle", mode: .after)
+                if afterPhoto != nil {
+                    Button("移除餐后照片", role: .destructive) { afterPhoto = nil; recognitionResponse = nil }
+                    Text("识别时发送两张照片。餐后照片仅本次使用，退出后不保留。").font(.caption).foregroundStyle(.secondary)
+                }
             }
             TextField(draft.start == .text && draft.portions.isEmpty ? "例如：一碗米饭、150 克鸡胸肉" : "补充菜名、用油、吃了多少，或纠正识别结果", text: $instruction, axis: .vertical)
                 .lineLimit(2...6).focused($writing)
+            Button("餐具参考", systemImage: "cup.and.saucer") {
+                writing = false
+                showVessels = true
+            }
             let ready = (draft.photo != nil && draft.portions.isEmpty) ||
                 !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button { writing = false; analyze() } label: {
@@ -255,7 +325,7 @@ struct MealEditor: View {
             }.buttonStyle(.plain).disabled(!ready)
             if let recognitionResponse { AIResponseButton(response: recognitionResponse) }
             if draft.photo != nil {
-                Button("移除餐照", role: .destructive) { draft.photo = nil; recognitionResponse = nil }
+                Button("移除餐照", role: .destructive) { draft.photo = nil; afterPhoto = nil; recognitionResponse = nil }
             }
             photoMenu(draft.photo == nil ? "添加餐照" : "更换餐照", icon: "camera", mode: .meal)
             TextField("本机备注（不发送）", text: $draft.note, axis: .vertical)
@@ -277,9 +347,10 @@ struct MealEditor: View {
     }
 
     private func reviewed(_ item: FoodPortion) -> FoodPortion {
-        guard accepted.contains(item.id), let correction = suggestion(for: item) else { return item }
-        var copy = item
-        copy.setAmount(correction.amount)
+        var copy = matched.contains(item.id) ? favorites.personalMatch(for: item) ?? item : item
+        if accepted.contains(item.id), let correction = suggestion(for: item) {
+            copy.setAmount(correction.amount)
+        }
         return copy
     }
 
@@ -288,6 +359,11 @@ struct MealEditor: View {
             if let original = origins[item.id], original.name == item.name, original.basis == item.basis { continue }
             origins[item.id] = item
         }
+        comparison = Dictionary(estimates.filter { estimate in
+            !draft.portions.contains(where: { $0 == estimate })
+        }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        sampleModel = settings.model
+        singleServing = nil
         draft.portions = estimates.map(reviewed)
         instruction = ""
         showEstimates = false
@@ -314,6 +390,14 @@ struct MealEditor: View {
                                 Text("\(previous.name) · \(previous.amount.mealNumber(2)) \(previous.basis.unit)").strikethrough().foregroundStyle(.secondary)
                             }
                             Text("\(item.name) · \(item.amount.mealNumber(2)) \(item.basis.unit)").font(.headline)
+                            if previous != estimate, let personal = favorites.personalMatch(for: estimate) {
+                                let selected = matched.contains(item.id)
+                                Text("我的食物 · \(personal.basis.rawValue) \((personal.values.energyKcal ?? 0).mealNumber()) 千卡")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button(selected ? "恢复识别营养值" : "使用我的营养值", systemImage: "star") {
+                                    if selected { matched.remove(item.id) } else { matched.insert(item.id) }
+                                }.buttonStyle(.borderless).font(.subheadline)
+                            }
                             if let change = suggestion(for: estimate) {
                                 let selected = accepted.contains(estimate.id)
                                 Text("本次 AI 估算 \(estimate.amount.mealNumber(2)) \(estimate.basis.unit) · 上次修正 \(change.amount.mealNumber(2)) \(change.basis.unit)")
@@ -365,7 +449,8 @@ struct MealEditor: View {
     @MainActor private func handle(_ data: Data) async throws {
         let image = try await MealRecognition.prepare(data)
         try Task.checkCancellation()
-        if purpose == .meal { draft.photo = image; recognitionResponse = nil; return }
+        if purpose == .meal { draft.photo = image; afterPhoto = nil; recognitionResponse = nil; return }
+        if purpose == .after { afterPhoto = image; recognitionResponse = nil; return }
         let text = try await FoodLabelReader.readLabel(image)
         try Task.checkCancellation()
         let parsed = LabelParser.parse(text)
@@ -387,8 +472,8 @@ struct MealEditor: View {
                 try meals.save(draft, confirmed: false)
                 hasRecovery = true
             }
-            let prompt = MealEstimate.prompt(correction: instruction, existing: draft.portions, hasPhoto: photo != nil)
-            let response = try await AIClient.complete(prompt: prompt, image: photo, model: settings.model)
+            let prompt = MealEstimate.prompt(correction: instruction, existing: draft.portions, hasPhoto: photo != nil, paired: afterPhoto != nil)
+            let response = try await AIClient.complete(prompt: prompt, image: photo, after: afterPhoto, model: settings.model)
             try Task.checkCancellation()
             recognitionResponse = response
             let updated = try MealEstimate.revised(response.content, existing: draft.portions)
@@ -399,6 +484,7 @@ struct MealEditor: View {
                 return
             }
             estimates = updated
+            matched = []
             accepted = []
             showEstimates = true
         }
@@ -420,6 +506,9 @@ struct MealEditor: View {
                 saving.note = [draft.note, instruction].filter { !$0.isEmpty }.joined(separator: "\n")
             }
             try meals.save(saving, confirmed: confirmed, corrections: rememberChanges ? corrections : [])
+            if confirmed && collectSamples {
+                settings.addSamples(EstimateSample.compare(estimated: comparison, confirmed: saving.portions, model: sampleModel))
+            }
             didSave(draft.date)
             dismiss()
         } catch {

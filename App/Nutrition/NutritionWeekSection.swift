@@ -6,10 +6,10 @@ struct ReportSection: View {
     @Environment(\.journalStyle) private var style
     let window: TrendWindow
     let overview: Bool
-    @Environment(\.dynamicTypeSize) private var size
     @EnvironmentObject private var settings: AppSettings
     @Query private var meals: [Meal]
     @Query private var marks: [CompleteDay]
+    @State private var cache = MealTotalsCache()
     @State private var showingReport = false
 
     init(window: TrendWindow, overview: Bool) {
@@ -23,11 +23,11 @@ struct ReportSection: View {
 
     var body: some View {
         let week = window.week
-        let days = MealTotals.byDay(meals, calendar: week.calendar)
+        let days = cache.totals(meals, calendar: week.calendar)
         let marked = Set(marks.map(\.key))
         let report = JournalReport(window: window, totals: days, marked: marked)
         if overview {
-            weeklyCard(report, days: days)
+            weeklyCard(report)
             Section("近七天") {
                 if let calories = report.current.calories {
                     LabeledContent("完整日均摄入", value: "\(calories.mealNumber()) 千卡")
@@ -49,64 +49,41 @@ struct ReportSection: View {
             }
         } else {
             HistoryChart(week: week, totals: days, weights: window.snapshot.dailyWeights, marked: marked)
+            NutritionReview(window: window, report: report, days: days, marked: marked)
         }
         MaintenanceComparisonSection(report: report)
     }
 
-    private func weeklyCard(_ report: JournalReport, days: [Date: MealTotals]) -> some View {
-        let week = window.week
-        return Section {
+    private func weeklyCard(_ report: JournalReport) -> some View {
+        Section {
             Button { showingReport = true } label: {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("减脂周报").font(.title2.bold())
+                        Text("减脂周报").font(.headline)
                         Spacer()
                         Label("查看", systemImage: "arrow.up.right").font(.subheadline.bold())
                     }
-                    Text("近 7 天 · \(report.current.complete.count) 天完整 · \(report.current.logged.count - report.current.complete.count) 天部分记录")
-                        .font(.subheadline)
-                    HStack(spacing: 5) {
-                        ForEach(week.days, id: \.self) { date in
-                            VStack(spacing: 7) {
-                                Capsule().fill(days[date] == nil ? Color.white.opacity(0.18) :
-                                    (report.current.complete[date] != nil ? style.highlight : style.apricot))
-                                    .frame(height: 7)
-                                if !size.isAccessibilitySize {
-                                    Text(date.formatted(.dateTime.day())).font(.caption.monospacedDigit())
-                                }
-                            }
-                        }
+                    if let change = report.weightChange {
+                        Text("周均体重" + (abs(change) < 0.005 ? "持平" :
+                            (change < 0 ? "下降 " : "上升 ") + abs(change).mealNumber(2) + " 千克"))
+                            .font(.title2.bold()).monospacedDigit()
+                    } else {
+                        Text("近 7 天 · \(report.current.complete.count) 天饮食记完整").font(.title3.bold())
                     }
-                    if size.isAccessibilitySize {
-                        Text("\(week.firstDay.formatted(.dateTime.month().day())) 至 \(week.today.formatted(.dateTime.month().day()))")
-                            .font(.caption)
+                    Text(WeeklyGoalStatus(report: report, profile: settings.profile).summary)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(style.highlight)
+                    if report.weightChange != nil {
+                        Text(report.current.coverage).font(.footnote)
+                    } else {
+                        Text("称重 \(report.current.weighIns) 天 · 前一期 \(report.prior.weighIns) 天，需各满 3 天才能对比。").font(.footnote)
                     }
-                    if let goal = settings.profile.targetWeight {
-                        Divider().overlay(.white.opacity(0.25))
-                        if let first = window.snapshot.dailyWeights.min(by: { $0.key < $1.key })?.value,
-                           let mean = report.current.weight, abs(first - goal) > 0.01 {
-                            let fraction = max(0, min(1, (mean - first) / (goal - first)))
-                            HStack {
-                                Text("起点 \(first.mealNumber(1)) 千克")
-                                Spacer()
-                                Text("进度 \((fraction * 100).mealNumber())%")
-                            }.font(.caption.monospacedDigit())
-                            GeometryReader { proxy in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(.white.opacity(0.22))
-                                    Capsule().fill(style.highlight).frame(width: proxy.size.width * fraction)
-                                }
-                            }.frame(height: 5)
-                            Text("以近 90 天最早的测量日为起点，按近七天均重计算。").font(.caption2)
-                        }
-                        Text("目标 \(goal.mealNumber(1)) 千克" + (report.current.weight.map {
-                            " · 周均重比目标" + ($0 >= goal ? "高" : "低") + " \(abs($0 - goal).mealNumber(2)) 千克"
-                        } ?? "")).font(.footnote)
-                    }
-                }.padding(20).foregroundStyle(.white)
-                    .background(style.hero, in: RoundedRectangle(cornerRadius: 22))
-            }.accessibilityIdentifier("weeklyReport").buttonStyle(.plain).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                .sheet(isPresented: $showingReport) { ReportDetail(report: report) }
+                }
+                .padding(20).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.white)
+                .background(style.hero, in: RoundedRectangle(cornerRadius: 22))
+            }
+            .accessibilityIdentifier("weeklyReport").buttonStyle(.plain)
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            .sheet(isPresented: $showingReport) { ReportDetail() }
         }
     }
 }
@@ -121,6 +98,18 @@ private struct HistoryChart: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var metric: Metric = .calories
     @State private var period = 7
+
+    private var rolling: [WeightMean] {
+        var segment = 0
+        return ((1 - period)...0).compactMap { offset in
+            guard let day = week.calendar.date(byAdding: .day, value: offset, to: week.today),
+                  let average = ReviewMetrics.movingMean(on: day, weights: weights, calendar: week.calendar) else {
+                segment += 1
+                return nil
+            }
+            return WeightMean(id: day, average: average, segment: segment)
+        }
+    }
 
     private var unit: String { metric == .weight ? "千克" : metric == .calories ? "千卡" : "克" }
     private func value(_ date: Date) -> Double? {
@@ -152,12 +141,12 @@ private struct HistoryChart: View {
                     .foregroundStyle(.secondary)
             } else {
                 HistoryPlot(series: series, unit: unit, isWeight: metric == .weight,
-                            targetWeight: settings.profile.targetWeight)
+                            targetWeight: settings.profile.targetWeight, rolling: metric == .weight ? rolling : [])
                     .id("\(period)-\(metric.rawValue)")
             }
         } header: { Text("长期趋势") } footer: {
             if metric == .weight {
-                Text("有测量的 \(series.includedCount) 天，每天取最后一次体重。虚线代表已设置的目标。")
+                Text("有测量的 \(series.includedCount) 天，散点为当天最后一次体重，实线为截至当日七天内可见测量的均值，缺测不补零。虚线为目标。")
             } else {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
@@ -171,12 +160,19 @@ private struct HistoryChart: View {
     }
 }
 
+private struct WeightMean: Identifiable {
+    let id: Date
+    let average: Double
+    let segment: Int
+}
+
 private struct HistoryPlot: View {
     @Environment(\.journalStyle) private var style
     let series: HistorySeries
     let unit: String
     let isWeight: Bool
     let targetWeight: Double?
+    var rolling: [WeightMean] = []
     @State private var selection: Date?
 
     var body: some View {
@@ -191,6 +187,11 @@ private struct HistoryPlot: View {
                             .foregroundStyle(point.included ? style.ink : .orange)
                             .cornerRadius(3)
                     }
+                }
+                ForEach(rolling) { point in
+                    LineMark(x: .value("日期", point.id, unit: .day), y: .value("七日均重", point.average),
+                             series: .value("连续区间", point.segment))
+                        .foregroundStyle(style.comparison).lineStyle(StrokeStyle(lineWidth: 2.5))
                 }
                 if isWeight, let targetWeight {
                     RuleMark(y: .value("目标", targetWeight)).foregroundStyle(.orange)
@@ -223,138 +224,5 @@ private struct HistoryReadout: View {
                 Text("拖动图表查看数值").foregroundStyle(.secondary)
             }
         }.font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
-    }
-}
-
-private struct ReportDetail: View {
-    let report: JournalReport
-    @Environment(\.modelContext) private var context
-    @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var health: HealthStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var response: AIResponse?
-    @State private var review: WeeklyAdvice.Reply?
-    @State private var checkingDays = false
-    @State private var problem: String?
-    @State private var task: Task<Void, Never>?
-
-    private var advice: WeeklyAdvice {
-        WeeklyAdvice(report: report, profile: settings.profile,
-                     health: report.canCompareNutrition ? health.aiSummary(for: settings.provider) : nil)
-    }
-
-    var body: some View {
-        let current = report.current, prior = report.prior
-        NavigationStack {
-            List {
-                Section {
-                    if let currentWeight = current.weight, let priorWeight = prior.weight {
-                        let change = currentWeight - priorWeight
-                        Text(abs(change) < 0.005 ? "两周平均体重持平" :
-                            "周均体重比此前七天\(change > 0 ? "高" : "低") \(abs(change).mealNumber(2)) 千克")
-                            .font(.headline)
-                    } else {
-                        Text(current.coverage).font(.headline)
-                    }
-                    Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 14) {
-                        GridRow { Text("指标"); Text("近 7 天"); Text("此前"); Text("变化") }.foregroundStyle(.secondary)
-                        row("完整日", Double(current.complete.count), Double(prior.complete.count))
-                        row("千卡", current.calories, prior.calories, compare: report.canCompareNutrition)
-                        row("蛋白质 g", current.protein, prior.protein, compare: report.canCompareNutrition)
-                        row("体重 kg", current.weight, prior.weight, places: 2)
-                        row("步数", current.steps, prior.steps)
-                        row("训练次", current.workouts > 0 ? Double(current.workouts) : nil, prior.workouts > 0 ? Double(prior.workouts) : nil)
-                    }.font(.footnote.monospacedDigit()).frame(maxWidth: .infinity)
-                } header: { Text("近七天（含今天）与此前七天") } footer: {
-                    Text("饮食只计算完整日，两期各满 5 个完整日后显示变化。体重有 \(current.weighIns) / \(prior.weighIns) 个测量日，步数按可见日平均。训练合并已关联的本机与健康记录。— 表示没有可用记录。")
-                }
-                Section {
-                    if let review {
-                        reviewRow("记录覆盖", advice.coverage)
-                        reviewRow("饮食变化", advice.comparison)
-                        reviewRow("关键发现", review.finding)
-                        reviewRow("下周行动", review.action)
-                    }
-                    if let response { AIResponseButton(response: response) }
-                    if let problem { Text(problem).foregroundStyle(.secondary) }
-                    if task != nil { ProgressView("正在生成周总结…") }
-                    Button("生成 AI 周总结", systemImage: "sparkles") { generate() }
-                        .disabled(task != nil || current.logged.isEmpty)
-                    DisclosureGroup("查看发给\(settings.provider.rawValue)的统计") { Text(advice.prompt.input).font(.footnote) }
-                } header: { Text("本周回顾") } footer: {
-                    Text(report.canCompareNutrition
-                         ? "发送两周饮食统计和营养目标。仅在已允许时附加近七天健康摘要。不会自动修改目标。"
-                         : "两个时段各需至少 5 个完整日才能生成饮食对比。本次只发送记录天数，不附加摄入均值、目标或健康摘要。")
-                }
-                Section {
-                    DisclosureGroup("核对完整日", isExpanded: $checkingDays) {
-                        ForEach((prior.days + current.days).reversed(), id: \.self) { date in
-                            let period = current.days.contains(date) ? current : prior
-                            if let total = period.logged[date] {
-                                Toggle(isOn: Binding(get: { period.complete[date] != nil },
-                                                     set: { mark(date, complete: $0) })) {
-                                    Text("\(date.formatted(.dateTime.month().day())) · \(total.energy.mealNumber()) 千卡")
-                                }
-                            }
-                        }
-                        if current.logged.isEmpty && prior.logged.isEmpty { Text("请先在今天页确认餐食。") }
-                    }
-                }
-                MaintenanceComparisonSection(report: report)
-                CalorieReviewSection(report: report)
-            }.journalForm().navigationTitle("减脂周报").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成") { dismiss() } }
-                .onChange(of: settings.model) { _, _ in clear() }
-                .onChange(of: advice.prompt.input) { _, _ in clear() }
-                .onDisappear { clear() }
-        }
-    }
-
-    private func reviewRow(_ label: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(label).font(.subheadline.bold())
-            Text(text).font(.subheadline).textSelection(.enabled)
-        }
-    }
-
-    private func mark(_ date: Date, complete: Bool) {
-        do { try MealService(context: context, settings: settings).mark(date, complete: complete) }
-        catch { problem = "完整日标记未保存。\(error.localizedDescription)" }
-    }
-
-    private func row(_ name: String, _ now: Double?, _ before: Double?, places: Int = 0, compare: Bool = true) -> some View {
-        GridRow {
-            Text(name).gridColumnAlignment(.leading)
-            Text(now?.mealNumber(places) ?? "—").bold()
-            Text(before?.mealNumber(places) ?? "—")
-            if compare, let now, let before {
-                Text((now > before ? "+" : "") + (now - before).mealNumber(places))
-            } else { Text("—") }
-        }
-    }
-
-    private func clear() {
-        task?.cancel()
-        task = nil
-        problem = nil
-        response = nil
-        review = nil
-    }
-
-    private func generate() {
-        clear()
-        let model = settings.model
-        let prompt = advice.prompt
-        task = Task {
-            do {
-                let reply = try await AIClient.complete(prompt: prompt, model: model)
-                try Task.checkCancellation()
-                if advice.prompt.input == prompt.input && settings.model == model {
-                    response = reply
-                    review = try WeeklyAdvice.decode(reply.content)
-                }
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-            if !Task.isCancelled { task = nil }
-        }
     }
 }

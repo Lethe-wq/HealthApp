@@ -49,9 +49,14 @@ struct FoodPortion: Identifiable, Codable, Equatable {
     var basisVerified = true
     var labelText: String?
     var total: NutritionValues { values.scaled(by: amount / basis.denominator) }
+    // Drafts may omit values, but every stored number must round-trip through a backup.
+    var storable: Bool {
+        [amount, amountLow, amountHigh, values.energyKcal, values.protein, values.carbs, values.fat]
+            .compactMap { $0 }.allSatisfy { (0...10_000_000).contains($0) }
+    }
     var canConfirm: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && amount.isFinite && amount > 0 &&
-        basisVerified && values.complete && total.complete && nutritionIssue == nil
+        storable && basisVerified && values.complete && total.complete && nutritionIssue == nil
     }
     var nutritionIssue: String? {
         guard values.complete else { return nil }

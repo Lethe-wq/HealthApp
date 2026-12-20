@@ -38,7 +38,7 @@ struct BackupView: View {
                 Button("导出饮食明细 CSV", systemImage: "tablecells") { export(.commaSeparatedText) }
                 NavigationLink("管理餐照占用") { PhotoStorage() }
                 DisclosureGroup("备份包含哪些内容") {
-                    Text("JSON 包含餐食、草稿、收藏、饮食设置、完整日、训练计划和训练记录。CSV 仅含已确认食物。")
+                    Text("JSON 包含餐食、草稿、常吃套餐、收藏、饮食设置、完整日、训练计划和训练记录。每日预算快照、餐具和识别统计只保留在本机。CSV 仅含已确认食物。")
                         .font(.subheadline)
                 }
             } header: { Text("导出到文件") } footer: {
@@ -51,6 +51,7 @@ struct BackupView: View {
                     LabeledContent("餐食（含草稿）", value: "\(archive.meals.count)")
                     LabeledContent("训练计划 / 记录", value: "\(archive.plans.count) / \(archive.sessions.count)")
                     LabeledContent("我的食物", value: "\(archive.bookmarks.personal.count)")
+                    LabeledContent("常吃套餐", value: "\(archive.bookmarks.templates?.count ?? 0) 份")
                     Toggle("替换本机个人资料、目标及模型选择", isOn: $restoreProfile)
                     if restoreProfile, let limits = archive.profile.customDeficitLimits {
                         LabeledContent("备份中的缺口上限", value: limits.summary)
@@ -62,7 +63,7 @@ struct BackupView: View {
                     Button("取消导入", role: .cancel) { self.archive = nil }
                 }
             } header: { Text("恢复到本机") } footer: {
-                Text("仅从可信文件恢复，最大 100 MB。相同编号保留本机版本。收藏合并，已有进行中的训练时跳过备份中未结束的训练。合并到已有餐食的日期需重新标记完整。")
+                Text("仅从可信文件恢复，最大 100 MB。相同编号保留本机版本。收藏合并，同名套餐保留本机版本。已有进行中的训练时跳过备份中未结束的训练。合并到已有餐食的日期需重新标记完整。")
             }
             if working { ProgressView("正在处理…") }
         }
@@ -141,14 +142,15 @@ private struct PhotoStorage: View {
     @State private var failed = false
 
     var body: some View {
-        let entries = meals.filter { $0.photo != nil }
+        let sizes = Dictionary(uniqueKeysWithValues: meals.map { ($0.id, $0.storedPhotoSize) })
+        let entries = meals.filter { sizes[$0.id, default: 0] > 0 }
         List {
-            LabeledContent("\(entries.count) 张餐照", value: size(entries.reduce(0) { $0 + ($1.photo?.count ?? 0) }))
+            LabeledContent("\(entries.count) 张餐照", value: size(sizes.values.reduce(0, +)))
             ForEach(entries) { entry in
                 HStack {
                     VStack(alignment: .leading) {
                         Text("\(entry.slotRaw) · \(entry.date.formatted(date: .abbreviated, time: .shortened))")
-                        Text(size(entry.photo?.count ?? 0)).foregroundStyle(.secondary)
+                        Text(size(sizes[entry.id, default: 0])).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("移除照片", role: .destructive) { removing = entry }

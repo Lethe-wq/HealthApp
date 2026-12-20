@@ -129,12 +129,13 @@ enum AIWire {
         return key
     }
 
-    static func request(prompt: AIPrompt, image: Data?, model: String, key: String) throws -> URLRequest {
+    static func request(prompt: AIPrompt, image: Data?, after: Data? = nil, model: String, key: String) throws -> URLRequest {
         guard let provider = AIProvider.provider(for: model) else { throw AIError.unsupportedModel }
         let key = try normalizedKey(key, for: provider)
         let openAI = provider == .openAI
         var content: [[String: Any]] = [["type": openAI ? "input_text" : "text", "text": prompt.input]]
-        if let image {
+        if after != nil && image == nil { throw AIError.invalidImage }
+        for image in [image, after].compactMap({ $0 }) {
             let type: String
             if image.starts(with: [0xff, 0xd8, 0xff]) { type = "jpeg" }
             else if image.starts(with: [0x89, 0x50, 0x4e, 0x47]) { type = "png" }

@@ -1,5 +1,85 @@
 import Foundation
 
+// Keep only immutable, photo-free values from the visible window. A changed blob
+// is decoded once, while moving a meal only changes its calendar bucket.
+final class MealTotalsCache {
+    private var entries: [UUID: (Data, MealTotals)] = [:]
+
+    func totals(_ meals: [Meal], calendar: Calendar) -> [Date: MealTotals] {
+        var next: [UUID: (Data, MealTotals)] = [:]
+        var days: [Date: MealTotals] = [:]
+        for meal in meals where meal.confirmed {
+            let bytes = meal.encodedPortions
+            let total: MealTotals
+            if let cached = entries[meal.id], cached.0 == bytes {
+                total = cached.1
+            } else {
+                let entry = MealLog.Entry(meal)
+                guard entry.counted else { continue }
+                total = entry.totals
+            }
+            next[meal.id] = (bytes, total)
+            days[calendar.startOfDay(for: meal.date), default: MealTotals([])].add(total)
+        }
+        entries = next
+        return days
+    }
+}
+
+struct EnergyComparison {
+    struct Point: Identifiable {
+        let id: Date
+        let intake: Double
+        let spent: Double
+    }
+    let start: Date
+    let days: [Point]
+
+    init(week: HealthWeek, totals: [Date: MealTotals], marked: Set<String>, snapshot: HealthSnapshot) {
+        start = week.calendar.date(byAdding: .day, value: -7, to: week.today)!
+        guard snapshot.week.today == week.today,
+              snapshot.readableTypes(in: HealthMetric.energyMetrics) == HealthMetric.energyMetrics else {
+            days = []
+            return
+        }
+        days = (-7 ... -1).compactMap { offset in
+            guard let day = week.calendar.date(byAdding: .day, value: offset, to: week.today),
+                  marked.contains(MealAdviceContext.localDate(day, timeZone: week.calendar.timeZone)),
+                  let intake = totals[day]?.energy, let active = snapshot.energy[day], active >= 0,
+                  let resting = snapshot.restingEnergy[day], resting > 0, (active + resting).isFinite else { return nil }
+            return Point(id: day, intake: intake, spent: active + resting)
+        }
+    }
+}
+
+struct ReviewMetrics {
+    let proteinDays: Int
+    let metProtein: Int
+    let plannedLoss: Double?
+
+    init(week: HealthWeek, complete: [Date: MealTotals], targets: [String: DayTarget]) {
+        let pairs = week.days.map { day in
+            (complete[day], targets[MealAdviceContext.localDate(day, timeZone: week.calendar.timeZone)])
+        }
+        let hits = pairs.compactMap { total, target -> Bool? in
+            guard let total, let target else { return nil }
+            return total.protein >= target.protein
+        }
+        proteinDays = hits.count
+        metProtein = hits.filter { $0 }.count
+        let rates = pairs.compactMap { $0.1?.weeklyLoss }
+        plannedLoss = rates.count == 7 ? rates.reduce(0, +) / 7 : nil
+    }
+
+    static func movingMean(on day: Date, weights: [Date: Double], calendar: Calendar) -> Double? {
+        let samples = (-6...0).compactMap { offset in
+            calendar.date(byAdding: .day, value: offset, to: day).flatMap { weights[$0] }
+        }
+        guard !samples.isEmpty else { return nil }
+        return samples.reduce(0, +) / Double(samples.count)
+    }
+}
+
 struct HistorySeries {
     struct Point: Identifiable {
         let day: Date
@@ -199,5 +279,123 @@ extension EnergyTrend {
         let mean = matched.reduce(0.0) { $0 + $1.kcal } / Double(matched.count)
         return Self(weeks: weeks, intakeDays: matched.count, weighIns: readings.count,
                     meanIntake: mean, lossPerWeek: median)
+    }
+}
+
+/// A rolling seven-day period. Store the actual closing day so saved reports don't
+/// shift by a day every midnight. The current period always stops at the live time.
+struct ReportPeriod {
+    let week: HealthWeek
+    let today: Date
+    var isCurrent: Bool { today == week.today }
+    var key: String { MealAdviceContext.localDate(week.today, timeZone: week.calendar.timeZone) }
+
+    init(ending: Date?, now: Date = .now, calendar: Calendar = .current) {
+        today = calendar.startOfDay(for: now)
+        let last = min(today, calendar.startOfDay(for: ending ?? now))
+        let next = calendar.date(byAdding: .day, value: 1, to: last)!
+        week = HealthWeek(now: min(now, next.addingTimeInterval(-0.001)), calendar: calendar)
+    }
+
+    func shifted(_ weeks: Int) -> Date {
+        min(today, week.calendar.date(byAdding: .day, value: weeks * 7, to: week.today)!)
+    }
+
+    static func date(for key: String, calendar: Calendar = .current) -> Date? {
+        let fields = key.split(separator: "-").compactMap { Int($0) }
+        guard fields.count == 3 else { return nil }
+        var iso = Calendar(identifier: .gregorian)
+        iso.timeZone = calendar.timeZone
+        guard let date = iso.date(from: DateComponents(year: fields[0], month: fields[1], day: fields[2])),
+              MealAdviceContext.localDate(date, timeZone: iso.timeZone) == key else { return nil }
+        return date
+    }
+}
+
+enum WeekMetric: String, CaseIterable {
+    case calories = "热量", protein = "蛋白质"
+    var unit: String { self == .calories ? "千卡" : "克" }
+}
+
+struct ReportDay: Identifiable {
+    let id: Date
+    let total: MealTotals?
+    let complete: Bool
+    let target: DayTarget?
+    let weight: Double?
+
+    func value(_ metric: WeekMetric) -> Double? {
+        metric == .calories ? total?.energy : total?.protein
+    }
+
+    func goal(_ metric: WeekMetric) -> Double? {
+        metric == .calories ? target?.calories : target?.protein
+    }
+
+    func difference(_ metric: WeekMetric) -> Double? {
+        guard complete, let amount = value(metric), let target = goal(metric) else { return nil }
+        return amount - target
+    }
+
+    var status: String { total == nil ? "未记录" : (complete ? "完整" : "部分记录") }
+}
+
+extension JournalReport {
+    var weightChange: Double? {
+        guard min(current.weighIns, prior.weighIns) >= 3,
+              let now = current.weight, let before = prior.weight else { return nil }
+        return now - before
+    }
+}
+
+struct WeekReview {
+    let period: ReportPeriod
+    let report: JournalReport
+    let days: [ReportDay]
+    let weights: [Date: Double]
+    let metrics: ReviewMetrics
+    let profile: PersonalGoals
+
+    init(period: ReportPeriod, snapshot: HealthSnapshot, local: [LocalWorkoutRecord],
+         totals: [Date: MealTotals], marked: Set<String>, targets: [String: DayTarget], currentProfile: PersonalGoals) {
+        self.period = period
+        let week = period.week
+        let window = TrendWindow(snapshot: snapshot, local: local, now: week.now, calendar: week.calendar)
+        let report = JournalReport(window: window, totals: totals, marked: marked)
+        self.report = report
+        let weights = snapshot.dailyWeights
+        self.weights = weights
+        days = week.days.map { date in
+            ReportDay(id: date, total: report.current.logged[date], complete: report.current.complete[date] != nil,
+                      target: targets[MealAdviceContext.localDate(date, timeZone: week.calendar.timeZone)], weight: weights[date])
+        }
+        metrics = ReviewMetrics(week: week, complete: report.current.complete, targets: targets)
+        if period.isCurrent {
+            profile = currentProfile
+        } else {
+            // No fallback to today's profile, budget or preferences in a historical report.
+            profile = targets[period.key]?.applying(to: PersonalGoals(), baseOnly: true) ?? PersonalGoals()
+        }
+    }
+
+    var plannedLoss: Double? { metrics.plannedLoss ?? (period.isCurrent ? profile.weeklyLossKg : nil) }
+    var budgetDeltas: [Double] { days.compactMap { $0.difference(.calories) } }
+    var proteinShortfalls: [ReportDay] { days.filter { ($0.difference(.protein) ?? 0) < 0 } }
+
+    func focus(_ metric: WeekMetric) -> Date {
+        if metric == .protein, let shortfall = proteinShortfalls.last { return shortfall.id }
+        return days.last(where: \.complete)?.id ?? days.last(where: { $0.total != nil })?.id ?? period.week.today
+    }
+
+    var recordGap: String? {
+        let a = report.current, b = report.prior
+        if a.logged.isEmpty { return period.isCurrent ? "在「今天」确认餐食，记全后再标为完整。" : "这七天没有已确认的餐食。" }
+        if a.complete.count < 5 { return "本期还差 \(5 - a.complete.count) 个完整饮食日，暂不比较两期摄入。" }
+        if b.complete.count < 5 { return "前一期还差 \(5 - b.complete.count) 个完整饮食日，暂不比较两期摄入。" }
+        return nil
+    }
+
+    var nutritionContext: String {
+        report.current.nutritionSummary + "。前一期" + report.prior.nutritionSummary + "。"
     }
 }

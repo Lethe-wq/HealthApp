@@ -70,9 +70,12 @@ enum MealEstimate {
     \(FoodCatalog.chinese.map { "\($0.id) \($0.title)" }.joined(separator: "、"))
     """
 
-    static func prompt(correction: String, existing: [FoodPortion] = [], hasPhoto: Bool = true) -> AIPrompt {
+    static func prompt(correction: String, existing: [FoodPortion] = [], hasPhoto: Bool = true, paired: Bool = false) -> AIPrompt {
         let editing = !existing.isEmpty
-        let rules = editing ? editRules : (hasPhoto ? photoRules : textRules)
+        var rules = editing ? editRules : (hasPhoto ? photoRules : textRules)
+        if paired {
+            rules += "\n第一张是餐前，第二张是同一餐的餐后剩余。只记录实际吃下的差量，不能把两张相加。无法对应时不要猜。"
+        }
         var input = library
         if editing {
             input += "\n已有条目（编号、名称、数量）"

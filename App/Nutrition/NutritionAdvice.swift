@@ -24,7 +24,7 @@ enum DailyAdvice {
         rows.append("已记热量 \(number(totals.energy)) 千卡，估算范围 \(number(totals.low))–\(number(totals.high)) 千卡。")
         rows.append("蛋白质 \(number(totals.protein)) 克、碳水 \(number(totals.carbs)) 克、脂肪 \(number(totals.fat)) 克。")
         if profile.confirmed {
-            var target = "当前每日目标 \(number(profile.calories)) 千卡，蛋白质 \(number(profile.protein)) 克"
+            var target = "\(today ? "当前每日目标" : "当日基础目标") \(number(profile.calories)) 千卡，蛋白质 \(number(profile.protein)) 克"
             if let macros = profile.macroTargets {
                 target += "，碳水 \(number(macros.carbs)) 克、脂肪 \(number(macros.fat)) 克"
             }
@@ -55,9 +55,10 @@ struct WeeklyAdvice {
     let comparison: String
     let prompt: AIPrompt
 
-    init(report: JournalReport, profile: PersonalGoals, health: String?) {
+    init(report: JournalReport, profile: PersonalGoals, health: String?, historical: Bool = false) {
         let current = report.current, prior = report.prior
-        coverage = "近七天（含今天）\(current.coverage)。此前七天\(prior.coverage)。"
+        let title = historical ? "所选七天" : "近七天（含今天）"
+        coverage = "\(title)\(current.coverage)。此前七天\(prior.coverage)。"
         var rows = [coverage]
         // Keep both the comparison and the decision to release means local.
         // Sparse weeks must not expose a single day's intake as a weekly average.
@@ -70,11 +71,12 @@ struct WeeklyAdvice {
                 return (difference > 0 ? "增加 " : "减少 ") + AIPrompt.number(abs(difference)) + " " + unit
             }
             comparison = "与此前七天相比，完整日平均热量\(change(energy, earlierEnergy, unit: "千卡"))，蛋白质\(change(protein, earlierProtein, unit: "克"))。"
-            rows = ["近七天（含今天）\(current.nutritionSummary)", "此前七天\(prior.nutritionSummary)", comparison]
+            rows = ["\(title)\(current.nutritionSummary)", "此前七天\(prior.nutritionSummary)", comparison]
             if profile.confirmed {
-                rows.append("当前每日目标 \(AIPrompt.number(profile.calories)) 千卡、蛋白质 \(AIPrompt.number(profile.protein)) 克。")
-            } else { rows.append("未设置目标。") }
-            if let health { rows.append(health) }
+                let label = historical ? "期末基础目标" : "当前每日目标"
+                rows.append("\(label) \(AIPrompt.number(profile.calories)) 千卡、蛋白质 \(AIPrompt.number(profile.protein)) 克。")
+            } else { rows.append(historical ? "期末无目标记录。" : "未设置目标。") }
+            if !historical, let health { rows.append(health) }
         } else {
             comparison = "两个时段各有至少 5 个完整日后再对比。目前不比较摄入变化。"
             rows.append(comparison)

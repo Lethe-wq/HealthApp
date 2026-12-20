@@ -42,13 +42,13 @@ enum KeyVault {
 }
 
 enum AIClient {
-    static func complete(prompt: AIPrompt, image: Data? = nil, model: String) async throws -> AIResponse {
+    static func complete(prompt: AIPrompt, image: Data? = nil, after: Data? = nil, model: String) async throws -> AIResponse {
         guard let provider = AIProvider.provider(for: model) else { throw AIError.unsupportedModel }
         guard let stored = try KeyVault.read(provider) else {
             throw provider == .openAI ? AIError.openAIKey : AIError.missingKey
         }
         let key = try AIWire.normalizedKey(stored, for: provider)
-        let request = try AIWire.request(prompt: prompt, image: image, model: model, key: key)
+        let request = try AIWire.request(prompt: prompt, image: image, after: after, model: model, key: key)
         let (data, status) = try await AITransport.send(request)
         try Task.checkCancellation()
         return try AIWire.response(data: data, status: status, requestedModel: model, redacting: key)

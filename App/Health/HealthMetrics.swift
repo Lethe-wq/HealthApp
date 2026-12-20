@@ -220,6 +220,12 @@ struct HealthEnergyAverage {
     }
 }
 
+enum MetricResult {
+    case steps([Date: Double]), energy([Date: Double]), resting([Date: Double])
+    case weights([WeightReading]), workouts([HealthWorkout]), body(HealthMetric, [BodyReading])
+    case pending(HealthMetric), failed(HealthMetric, String), empty
+}
+
 struct HealthSnapshot {
     let week: HealthWeek
     var steps: [Date: Double] = [:]
@@ -232,6 +238,20 @@ struct HealthSnapshot {
     // These types still need the system prompt. A completed prompt does not
     // tell us whether read access was granted.
     var pending: Set<HealthMetric> = []
+
+    mutating func apply(_ result: MetricResult) {
+        switch result {
+        case .steps(let values): steps = values
+        case .energy(let values): energy = values
+        case .resting(let values): restingEnergy = values
+        case .weights(let values): weights = values
+        case .workouts(let values): workouts = values
+        case .body(let type, let values): bodyReadings[type] = values
+        case .pending(let type): pending.insert(type)
+        case .failed(let type, _): failed.insert(type)
+        case .empty: break
+        }
+    }
 
     func readableTypes(in selection: Set<HealthMetric>) -> Set<HealthMetric> {
         selection.subtracting(pending).subtracting(failed)

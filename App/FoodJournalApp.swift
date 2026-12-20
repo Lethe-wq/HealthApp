@@ -6,6 +6,11 @@ private struct BudgetRefresh: Equatable {
     let snapshotTime: Date
 }
 
+private struct TargetCapture: Equatable {
+    let date: Date
+    let target: DayTarget
+}
+
 @main
 struct FoodJournalApp: App {
     @StateObject private var settings = AppSettings()
@@ -38,6 +43,23 @@ struct FoodJournalApp: App {
         }
     }
 
+    private var capture: TargetCapture? {
+        guard phase == .active, settings.hasConfirmedGoals else { return nil }
+        let now = Date()
+        let budget = health.budget(for: now, settings: settings)
+        if budget.dynamic {
+            // Do not replace a measured budget with the temporary loading state.
+            guard !health.isLoading && !health.isRequesting else { return nil }
+            if case .waiting = health.budgetActivity, health.available,
+               health.snapshot.readableTypes(in: health.selected).contains(.energy) { return nil }
+        }
+        return TargetCapture(date: Calendar.current.startOfDay(for: now),
+                             target: DayTarget(base: budget.base.calories, calories: budget.applied.calories,
+                                               protein: budget.applied.protein, macros: budget.applied.macroTargets,
+                                               dynamic: budget.dynamic, weeklyLoss: budget.base.weeklyLossKg,
+                                               manualMacros: budget.base.customMacros, targetWeight: budget.base.targetWeight))
+    }
+
     private var journal: some View {
         let budget = BudgetRefresh(enabled: phase == .active && settings.budgetMode == .dynamic &&
             settings.hasConfirmedGoals && !health.isLoading && !health.isRequesting,
@@ -50,6 +72,9 @@ struct FoodJournalApp: App {
         .environmentObject(settings)
         .environmentObject(health)
         .environment(favorites)
+        .onChange(of: capture, initial: true) { _, value in
+            if let value { settings.capture(value.target, on: value.date) }
+        }
         .task(id: budget) { await health.monitorBudget(enabled: budget.enabled) }
         .task {
             if !didOfferSetup { didOfferSetup = true; showSetup = true }

@@ -98,7 +98,26 @@ func checkWorkoutCutoff() {
     let remaining = try db.fetch(FetchDescriptor<Meal>())[0]
     try service.save(MealDraft(meal: remaining), confirmed: true)
     let afterEdit = try marks()
-    precondition(afterEdit.isEmpty)
+    precondition(afterEdit == [MealAdviceContext.localDate(yesterday)], "No-op edit cleared the complete day")
+    var metadata = MealDraft(meal: remaining)
+    metadata.note = "private"
+    metadata.photo = Data([255,216,255])
+    try service.save(metadata, confirmed: true)
+    let afterNote = try marks()
+    precondition(afterNote == afterEdit, "Photo / note cleared the complete day")
+    let reader = ModelContext(container)
+    let updated = try reader.fetch(FetchDescriptor<Meal>())[0]
+    let copied = MealDraft(meal: updated, copyTo: today)
+    precondition(copied.photo == nil && copied.note.isEmpty && copied.portions.count == 1)
+    var changed = MealDraft(meal: updated)
+    changed.portions[0].setAmount(200)
+    try service.save(changed, confirmed: true)
+    let afterPortion = try marks()
+    precondition(afterPortion.isEmpty)
+    var outlier = MealDraft(day: today)
+    outlier.portions = [FoodLibrary.foods[0].portion(amount: 10_000_001)]
+    precondition((try? service.save(outlier, confirmed: false)) == nil)
+    precondition((try? service.save(outlier, confirmed: true)) == nil)
     print("Meal edits, cross-day moves, recovery, corrections and deletion passed")
 }
 
@@ -292,6 +311,8 @@ try await MainActor.run {
     try checkPayloadVersions()
     try checkStoreMigration()
     try checkMealChanges()
+    try checkNutritionUpdate()
+    try checkReportHistory()
     checkWorkoutCutoff()
     try checkGuidance()
     try checkAdvice()

@@ -95,7 +95,7 @@ struct CalorieReviewSection: View {
             return "请在设置中补全年龄和身高，并核对活动水平。"
         }
         guard report.canCompareNutrition, min(report.current.weighIns, report.prior.weighIns) >= 3 else {
-            return "近七天和此前七天各需至少 5 个完整饮食日和 3 个称重日。可在下方核对记录，并在「趋势 → 健康数据」检查体重读取。"
+            return "近七天和此前七天各需至少 5 个完整饮食日和 3 个称重日。可返回周报核对完整日，并在「趋势 → 健康数据」检查体重读取。"
         }
         guard profile.usesWeeklyGoal else { return "请核对成人资料、体重和所选目标。" }
         if report.energyTrend == nil {

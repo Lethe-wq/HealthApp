@@ -108,6 +108,7 @@ struct PortionEditor: View {
                     numberRow("碳水化合物（克）", key: \.carbs)
                     numberRow("脂肪（克）", key: \.fat)
                 } header: { Text("\(food.basis.rawValue)的营养值") } footer: {
+                    if !food.storable { Text("份量或营养值超出可保存范围，请核对数值。").foregroundStyle(.red) }
                     if let issue = food.nutritionIssue { Text(issue).foregroundStyle(.red) }
                     if kilojoules { Text("1 千卡 = 4.184 千焦，汇总时自动换算。") }
                 }
@@ -149,7 +150,7 @@ struct PortionEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(purpose == .createSaved ? "收藏并选中" : "完成", action: finish)
-                        .disabled((purpose == .createSaved || purpose == .editSaved) && !food.canConfirm)
+                        .disabled(!food.storable || ((purpose == .createSaved || purpose == .editSaved) && !food.canConfirm))
                 }
             }
         }

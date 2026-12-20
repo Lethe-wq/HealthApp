@@ -22,18 +22,26 @@ struct MealService {
     let settings: AppSettings
 
     func save(_ draft: MealDraft, confirmed: Bool, corrections: [PortionCorrection] = []) throws {
+        if let item = draft.portions.first(where: { !$0.storable }) {
+            throw MealSaveError.invalidFood(item.name.isEmpty ? "未命名食物" : item.name)
+        }
         guard !confirmed || draft.canConfirm else { throw MealSaveError.incomplete }
         if let original = draft.original, original.decodedPortions == nil { throw MealSaveError.unreadable }
-        let bytes = try JSONEncoder().encode(StoredList(draft.portions))
+        let bytes = try Meal.encode(draft.portions, photo: draft.photo)
 
         try commit { writer in
             let existing = try find(draft.original?.id ?? draft.id, in: writer)
             if draft.original != nil && existing == nil { throw MealSaveError.missing }
-            if let existing, existing.decodedPortions == nil { throw MealSaveError.unreadable }
-            var affected = Set<String>()
-            if let existing, existing.confirmed { affected.insert(MealAdviceContext.localDate(existing.date)) }
-            if confirmed { affected.insert(MealAdviceContext.localDate(draft.date)) }
-            for key in affected { try Self.setMark(key, complete: false, in: writer) }
+            let previous = existing?.decodedPortions
+            if existing != nil && previous == nil { throw MealSaveError.unreadable }
+            let oldDay = existing.flatMap { $0.confirmed ? MealAdviceContext.localDate($0.date) : nil }
+            let newDay = confirmed ? MealAdviceContext.localDate(draft.date) : nil
+            // Notes, photos, meal labels and time changes within a day don't change intake.
+            if oldDay != newDay || previous != draft.portions {
+                for key in Set([oldDay, newDay].compactMap({ $0 })) {
+                    try Self.setMark(key, complete: false, in: writer)
+                }
+            }
             if let existing {
                 existing.date = draft.date
                 existing.slotRaw = draft.slot.rawValue
@@ -74,6 +82,9 @@ struct MealService {
     func removePhoto(from meal: Meal) throws {
         try commit { writer in
             guard let saved = try find(meal.id, in: writer) else { throw MealSaveError.missing }
+            if let portions = saved.decodedPortions {
+                saved.encodedPortions = try Meal.encode(portions, photo: nil)
+            }
             saved.photo = nil
         }
     }
@@ -86,7 +97,7 @@ struct MealService {
         var restoredDays = Set<String>()
         var count = 0
         for entry in entries where !existing.contains(entry.id) {
-            let bytes = try JSONEncoder().encode(StoredList(entry.portions))
+            let bytes = try Meal.encode(entry.portions, photo: entry.photo)
             context.insert(Meal(id: entry.id, date: entry.date, slot: entry.slot, confirmed: entry.confirmed,
                                 note: entry.note, portions: bytes, photo: entry.photo))
             if entry.confirmed { restoredDays.insert(MealAdviceContext.localDate(entry.date)) }

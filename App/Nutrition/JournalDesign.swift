@@ -16,8 +16,10 @@ struct IntakeCard: View {
 
     var body: some View {
         let budget = health.budget(for: day, settings: settings)
-        let profile = budget.applied
-        let goal = profile.confirmed && profile.calories > 0
+        let past = Calendar.current.compare(day, to: .now, toGranularity: .day) == .orderedAscending
+        let history = past ? settings.targets[MealAdviceContext.localDate(day)] : nil
+        let profile = history?.applying(to: settings.profile) ?? budget.applied
+        let goal = profile.confirmed && profile.calories > 0 && (!past || history != nil)
         let gap = profile.calories - totals.energy
         let progress = goal ? min(1, totals.energy / profile.calories) : 0
         let accent = goal && gap < 0 ? style.apricot : style.highlight
@@ -30,9 +32,11 @@ struct IntakeCard: View {
                         .font(.system(size: 42, weight: .semibold, design: .rounded))
                         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.52)
                     if goal {
-                        let target = budget.dynamic ? "预算" : "目标"
+                        let target = past ? "当日预算" : (budget.dynamic ? "预算" : "目标")
                         Text("已摄入 \(totals.energy.mealNumber())  ·  \(target) \(profile.calories.mealNumber(1)) 千卡")
                             .font(.footnote.weight(.medium)).monospacedDigit().foregroundStyle(.white.opacity(0.9))
+                    } else if past {
+                        Text("当天未保存目标").font(.footnote)
                     } else {
                         Button("设置每日目标", systemImage: "arrow.up.right", action: openSettings)
                             .font(.footnote.bold()).foregroundStyle(accent)
@@ -54,6 +58,10 @@ struct IntakeCard: View {
                 }
             }
             if budget.dynamic && goal && (expanded || budget.note != nil) { BudgetDetails(budget: budget) }
+            if expanded, let history {
+                Text("当日基础 \(history.base.mealNumber()) 千卡 · \(history.dynamic ? "动态调整 \(history.adjustment > 0 ? "+" : "")\(history.adjustment.mealNumber()) 千卡" : "固定模式")")
+                    .font(.caption)
+            }
             if totals.hasRange {
                 Text("按份量估算约 \(totals.low.mealNumber())–\(totals.high.mealNumber()) 千卡").font(.caption)
             }
@@ -76,7 +84,7 @@ struct IntakeCard: View {
                 nutrient("碳水", totals.carbs, target: targets?.carbs, accent: style.apricot)
                 nutrient("脂肪", totals.fat, target: targets?.fat, accent: style.detail)
             }
-            if goal && (expanded || targets == nil) {
+            if !past && goal && (expanded || targets == nil) {
                 Button(action: openSettings) {
                     HStack {
                         Text(targets == nil ? "请核对热量与蛋白质目标" :

@@ -43,7 +43,10 @@ private struct JournalView: View {
     @State private var nextMealOpen = false
     @State private var nextDraft: MealDraft?
     @State private var copyOpen = false
-    @State private var copySelection: Meal?
+    @Environment(FavoriteFoods.self) private var favorites
+    @State private var copySelection: MealDraft?
+    @State private var savingTemplate: Meal?
+    @State private var templateName = ""
     @State private var deleting: Meal?
     @State private var errorMessage: String?
     @State private var followsToday = true
@@ -59,6 +62,11 @@ private struct JournalView: View {
                     dateStrip
                     IntakeCard(totals: log.totals, mealCount: log.confirmed.count, day: day) { goalsOpen = true }
                     JournalActions(start: { draft = MealDraft(day: day, start: $0) }, reuse: { copyOpen = true })
+                    if isToday && !complete {
+                        TimelineView(.everyMinute) { clock in
+                            QuickMeals(now: clock.date) { draft = $0 }
+                        }
+                    }
                     journal
                     if !log.confirmed.isEmpty || (isToday && !complete) {
                         MealAdvice(day: day, log: log, complete: complete, isToday: isToday) {
@@ -88,10 +96,19 @@ private struct JournalView: View {
             }
             .sheet(isPresented: $copyOpen, onDismiss: {
                 if let selection = copySelection {
-                    draft = MealDraft(meal: selection, copyTo: day)
+                    draft = selection
                     copySelection = nil
                 }
-            }) { MealHistory { copySelection = $0 } }
+            }) { MealHistory(day: day) { copySelection = $0 } }
+            .alert("存为常吃套餐", isPresented: Binding(get: { savingTemplate != nil }, set: { if !$0 { savingTemplate = nil } }),
+                   presenting: savingTemplate) { meal in
+                TextField("套餐名称", text: $templateName)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let template = MealTemplate(name: templateName, slot: meal.slot, portions: meal.portions)
+                    if !favorites.saveTemplate(template) { errorMessage = "请使用 1–40 字且未被占用的套餐名称。" }
+                }
+            } message: { _ in Text("保留餐别、食物和份量，不含餐照和备注。") }
             .sheet(item: $draft) { MealEditor(draft: $0) { select($0) } }
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
                 if followsToday { select(Date()) }
@@ -170,6 +187,12 @@ private struct JournalView: View {
                             Button("编辑", systemImage: "pencil") { draft = MealDraft(meal: meal) }
                             Button("复制并编辑", systemImage: "doc.on.doc") { draft = MealDraft(meal: meal, copyTo: day) }
                         }
+                        if entry.counted {
+                            Button("存为常吃套餐", systemImage: "star") {
+                                templateName = ""
+                                savingTemplate = meal
+                            }
+                        }
                         Button("删除", systemImage: "trash", role: .destructive) { deleting = meal }
                     } label: { Image(systemName: "ellipsis").frame(width: 28, height: 40) }.accessibilityLabel("更多餐食操作")
                 }.padding(.horizontal, 12).padding(.vertical, 6).background(card, in: RoundedRectangle(cornerRadius: 14))
@@ -177,7 +200,7 @@ private struct JournalView: View {
             if !log.confirmed.isEmpty && (day <= Date() || isToday) {
                 Toggle(isOn: Binding(get: { complete }, set: markComplete)) {
                     Text("这一天已记完整").font(.subheadline.bold())
-                    Text("只用完整日计算周报均值。修改已确认餐食后需重新标记。").font(.caption).foregroundStyle(.secondary)
+                    Text("只用完整日计算周报均值。更改摄入或跨日移动后需重新标记。").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(card, in: RoundedRectangle(cornerRadius: 16))
             }
         }
@@ -263,14 +286,24 @@ private struct MealAdvice: View {
     private var totals: MealTotals { log.totals }
     private var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
 
+    private var adviceProfile: PersonalGoals {
+        guard Calendar.current.compare(day, to: .now, toGranularity: .day) == .orderedAscending else { return settings.profile }
+        if let saved = settings.targets[MealAdviceContext.localDate(day)] {
+            return saved.applying(to: settings.profile, baseOnly: true)
+        }
+        var profile = settings.profile
+        profile.confirmed = false
+        return profile
+    }
+
     private func localAdvice(at now: Date) -> [String] {
         let missing = log.overdue(on: day, now: now)
         guard !log.confirmed.isEmpty else { return [] }
         var tips: [String] = []
         if !complete && !missing.isEmpty { tips.append("回想\(missing.joined(separator: "、"))是否用餐，有的话把它补进日记。") }
-        if settings.hasConfirmedGoals, totals.protein < settings.proteinGoal {
+        if adviceProfile.confirmed, totals.protein < adviceProfile.protein {
             let preference = settings.dietPreferences.isEmpty ? "自己常吃的" : "符合「\(settings.dietPreferences)」的"
-            tips.append("已记蛋白质 \(totals.protein.mealNumber(1)) 克，目标 \(settings.proteinGoal.mealNumber()) 克。下次用餐时留意一份\(preference)蛋白质食物。")
+            tips.append("已记蛋白质 \(totals.protein.mealNumber(1)) 克，目标 \(adviceProfile.protein.mealNumber()) 克。下次用餐时留意一份\(preference)蛋白质食物。")
         } else if totals.hasRange { tips.append("这天的份量估算有区间。下次记录时可称一下主食，并注明烹调用油。") }
         else { tips.append("核对这一天的饮料、零食和调味用油，有遗漏可补在对应餐次。") }
         if !settings.allergies.isEmpty { tips.append("选购和加餐前核对配料表，避开你记录的「\(settings.allergies)」。") }
@@ -326,7 +359,7 @@ private struct MealAdvice: View {
     }
 
     private var advicePrompt: AIPrompt {
-        DailyAdvice.prompt(day: day, log: log, complete: complete, profile: settings.profile, health: dayHealthSummary)
+        DailyAdvice.prompt(day: day, log: log, complete: complete, profile: adviceProfile, health: dayHealthSummary)
     }
 
     private func generateAdvice() {
@@ -362,53 +395,5 @@ private struct MealAdvice: View {
         adviceToken = UUID()
         adviceResponse = nil
         aiAdvice = []
-    }
-}
-
-private struct MealHistory: View {
-    @Environment(\.journalStyle) private var style
-    @Environment(\.dismiss) private var dismiss
-    @Query(sort: \Meal.date, order: .reverse) private var meals: [Meal]
-    @State private var slot: MealSlot?
-    let choose: (Meal) -> Void
-
-    var body: some View {
-        NavigationStack {
-            let visible = meals.filter { slot == nil || $0.slot == slot }
-            List(visible) { meal in
-                let entry = MealLog.Entry(meal)
-                Button {
-                    choose(meal)
-                    dismiss()
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("\(meal.date.formatted(date: .abbreviated, time: .omitted)) · \(meal.slotRaw)")
-                            Spacer()
-                            if entry.counted {
-                                Text("\(entry.totals.energy.mealNumber()) 千卡").foregroundStyle(style.ink)
-                            } else {
-                                Text(meal.confirmed ? "待核对" : "草稿").foregroundStyle(.secondary)
-                            }
-                        }.font(.subheadline.bold())
-                        Text(entry.description).font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel))
-                    }.foregroundStyle(Color.primary)
-                }.disabled(!entry.readable)
-            }
-            .overlay {
-                if visible.isEmpty {
-                    ContentUnavailableView("还没有\(slot?.rawValue ?? "餐食")记录", systemImage: "doc.on.doc",
-                                           description: Text("记下一餐后，可以在这里复制整餐。"))
-                }
-            }
-            .safeAreaInset(edge: .top) {
-                Picker("筛选餐别", selection: $slot) {
-                    Text("全部").tag(nil as MealSlot?)
-                    ForEach(MealSlot.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-                }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8).background(.bar)
-            }
-            .navigationTitle("选择要复用的餐食").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-        }
     }
 }

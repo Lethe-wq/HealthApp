@@ -36,6 +36,25 @@ enum MealSlot: String, CaseIterable, Codable {
     }
 
     var slot: MealSlot { MealSlot(rawValue: slotRaw) ?? .snack }
+    // Optional metadata in the existing V1 list. Older records keep their original bytes.
+    private struct Contents: Encodable {
+        let version = 1
+        let items: [FoodPortion]
+        let photoBytes: Int
+    }
+    static func encode(_ portions: [FoodPortion], photo: Data?) throws -> Data {
+        try JSONEncoder().encode(Contents(items: portions, photoBytes: photo?.count ?? 0))
+    }
+
+    var storedPhotoSize: Int {
+        struct Header: Decodable { let version: Int; let photoBytes: Int }
+        if let header = try? JSONDecoder().decode(Header.self, from: encodedPortions),
+           header.version == 1, header.photoBytes >= 0 {
+            return header.photoBytes
+        }
+        return photo?.count ?? 0
+    }
+
     var decodedPortions: [FoodPortion]? {
         try? JSONDecoder().decode(StoredList<FoodPortion>.self, from: encodedPortions).items
     }
@@ -75,9 +94,17 @@ struct MealDraft: Identifiable {
         let time = calendar.dateComponents([.hour, .minute], from: meal.date)
         date = day.map { calendar.date(bySettingHour: time.hour ?? 12, minute: time.minute ?? 0, second: 0, of: $0) ?? $0 } ?? meal.date
         slot = meal.slot
-        note = meal.note
+        note = day == nil ? meal.note : ""
         portions = meal.portions
-        photo = meal.photo
+        photo = day == nil ? meal.photo : nil
+    }
+
+    mutating func scale(by factor: Double) {
+        guard factor.isFinite, factor > 0 else { return }
+        for index in portions.indices {
+            let amount = portions[index].amount * factor
+            portions[index].setAmount(amount)
+        }
     }
 
     var canConfirm: Bool { !portions.isEmpty && portions.allSatisfy(\.canConfirm) }
@@ -104,9 +131,10 @@ struct MealDraft: Identifiable {
 }
 
 enum MealSaveError: LocalizedError {
-    case incomplete, unreadable, missing
+    case incomplete, unreadable, missing, invalidFood(String)
     var errorDescription: String? {
         switch self {
+        case .invalidFood(let name): "「\(name)」的份量或营养数值超出范围，请核对后保存。"
         case .incomplete: "请补全食物、份量和营养值，并核对包装标签。"
         case .missing: "原餐食已不存在，请返回日记重新查看。"
         case .unreadable: "无法读取原餐食，已保留原始记录。"
